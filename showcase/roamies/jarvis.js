@@ -22,6 +22,29 @@
   });
   const DOTS = { default: sphere(520), small: sphere(260) };
 
+  // Fine starlight grain for Nou's smooth globe: fixed points in the unit disc (seeded, so the pattern
+  // never jumps between frames), each with its own slow twinkle phase. The last share hug the rim, where
+  // her concept picture gathers its light. Not LED dots: tiny soft specks, drawn only by smoothDraw.
+  const SPECKLES = (() => {
+    let s = 20261129;
+    const rnd = () => (s = (s * 1664525 + 1013904223) >>> 0) / 4294967296;
+    const pts = [];
+    for (let i = 0; i < 130; i++) {
+      const rim = i >= 78;
+      const r = rim ? 0.68 + 0.3 * rnd() : Math.sqrt(rnd()) * 0.85, a = rnd() * TAU;
+      pts.push({ x: Math.cos(a) * r, y: Math.sin(a) * r, r: 0.008 + rnd() * 0.013, ph: rnd() * TAU, ivory: rnd() < 0.55 });
+    }
+    return pts;
+  })();
+
+  // Nou's smooth path paints from its own colours, not from her LED palette: Yasuhara asked for a
+  // botanical feel (ボタニカルな感じ、薄い黄色とか黄緑みたいな — pale yellows and yellow-greens), where
+  // her LED ramp in core.js is mint and teal. Five stops indexed like palette levels 0..4, so the
+  // drawing code reads the same: deep leaf shadow, muted leaf, soft leaf, pale chartreuse, and a warm
+  // ivory cream where the LED level 4 sits. Her LED globe keeps the mint ramp untouched; only
+  // smoothDraw samples this one.
+  const BOT = [[24, 34, 18], [86, 110, 52], [150, 178, 96], [205, 228, 150], [250, 240, 205]];
+
   // How far the globe turns this frame: slow at rest, faster thinking, a quick whirl while 'hype', barely
   // moving asleep. Shared by the LED globe and Nou's smooth path, so both turn exactly the same.
   const spinAdvance = (st, pace) => {
@@ -138,86 +161,179 @@
       const hr = Math.max(0.5, rad * (sleepy ? 0.1 : 0.17 + v * 0.07) * (A === 'hype' ? 1.25 : low ? 0.75 : 1) * o.heart);
       const hOpen = st.wide > 0.5 ? 1.25 : Math.min(1, st.open);
       return {
-        v, wavy, sleepy, shake,
+        v, wavy, sleepy, shake, t,
         globeR: rad * breath, sx, sy,
         heart: { r: hr, x: st.look[0] * rad * 0.18, y: st.look[1] * rad * 0.14, ry: hr * Math.max(0.06, hOpen) },
-        // The rings at the globe's own radii and turn (the inner brighter, with ticks; the outer dimmer),
-        // turning opposite ways. Widths are in cells, like the single cells the globe draws them with.
+        // Her concept picture's rings: many thin circles, not two chunky ones. The globe's own two radii
+        // lead (fine ticks at 1.3 with the four ivory nodes, segments at 1.54, turning opposite ways as
+        // they always have); around them a dotted ring hugs the globe, two hairlines, and an outer tick
+        // ring. Crosshair marks sit fixed at the cardinal points, straddling the 1.42 hairline.
         rings: o.rings ? [
-          { r: rad * 1.3, off: t * 0.06 * o.pace, level: 3, width: 0.55, ticks: true },
-          { r: rad * 1.54, off: -t * 0.06 * o.pace, level: 2, width: 0.5, ticks: false },
+          { r: rad * 1.3, off: t * 0.06 * o.pace, kind: 'ticks', level: 3, width: 0.3, nodes: true },
+          { r: rad * 1.54, off: -t * 0.06 * o.pace, kind: 'seg', level: 3, width: 0.3 },
+          { r: rad * 1.12, off: t * 0.03 * o.pace, kind: 'dots', level: 3, width: 0.22 },
+          { r: rad * 1.22, off: -t * 0.045 * o.pace, kind: 'hair', level: 4, width: 0.16 },
+          { r: rad * 1.42, off: t * 0.045 * o.pace, kind: 'hair', level: 3, width: 0.16 },
+          { r: rad * 1.64, off: -t * 0.03 * o.pace, kind: 'ticks', level: 2, width: 0.26, mix: [2, 3, 0.55] },
         ] : [],
+        cross: o.rings ? rad * 1.44 : 0,
         // Thinking: the scan arc that sweeps round the globe, at the globe's radius and speed.
         think: mode === 'think' ? { r: rad + 2, a: t * 3.2 * o.pace } : null,
       };
     },
 
     // Nou's smooth path, part two: paint the geometry with real canvas drawing at whatever resolution the
-    // caller's canvas has — a radial-gradient core (her mint warming to ivory at the heart), a soft outer
-    // glow, and smooth dashed HUD rings. cx, cy: the centre in the caller's pixels; scale: pixels per cell
-    // (the geometry is in cells); pal: the look's five colours as [r, g, b]; floorY: where her light pools
-    // on the floor, in the caller's pixels, or null (the notch lens has no floor). Returns false for a look
-    // without the smooth path, or without geometry, so callers fall back to body().
+    // caller's canvas has, after her concept picture: a bright pale orb (a warm pale-yellow white at the
+    // centre, grading out through gentle yellow-green to a warm ivory rim that deepens to a soft
+    // leaf-yellow at the very edge — sunlight through leaves, light all the way through, no dark planet
+    // shading), a fine starlight grain shimmering inside it, the heart as a diffuse warm glow at the
+    // centre rather than a hard spot, and many thin HUD rings — ticks, segments, dots, hairlines — with
+    // crosshair marks at the cardinal points. The colours are botanical (BOT above), Yasuhara's pale
+    // yellows and yellow-greens, and still washed toward white (see pale() below) per his earlier
+    // もっと白く・薄くして: the globe reads as a near-white botanical glow, and the rings are fine and
+    // faint. cx, cy: the centre in the caller's pixels; scale: pixels per cell (the geometry is in
+    // cells); pal: the look's LED palette, kept in the signature for the callers — this path paints
+    // from BOT, not from it. floorY: where her light pools on the floor, in the caller's pixels, or
+    // null (the notch lens has no floor). Returns false for a look without the smooth path, or without
+    // geometry, so callers fall back to body().
     smoothDraw(ctx, cx, cy, scale, g, pal, floorY = null) {
       if (!o.smooth || !g) return false;
-      const rgb = (lv, a = 1) => { const c = pal[clamp(Math.round(lv), 0, pal.length - 1)]; return `rgba(${c[0]},${c[1]},${c[2]},${a})`; };
+      const rgb = (lv, a = 1) => { const c = BOT[clamp(Math.round(lv), 0, BOT.length - 1)]; return `rgba(${c[0]},${c[1]},${c[2]},${a})`; };
+      // A colour between two botanical stops, then lifted toward white by w: the wash that keeps her
+      // light pale. w = 0 is the plain blend; the globe's centre uses w = 0.5.
+      const pale = (la, lb, f, w, a = 1) => {
+        const A = BOT[clamp(Math.round(la), 0, BOT.length - 1)], B = BOT[clamp(Math.round(lb), 0, BOT.length - 1)];
+        const ch = (i) => { const c = A[i] + (B[i] - A[i]) * f; return Math.round(c + (255 - c) * w); };
+        return `rgba(${ch(0)},${ch(1)},${ch(2)},${a})`;
+      };
       const x0 = cx + g.shake * scale, y0 = cy, gr = g.globeR * scale;
       ctx.save();
       // Her light pooled on the floor under her, where the LED path dithers a faint glow.
       if (floorY != null) {
         const fw = gr * 0.75;
         const fg = ctx.createRadialGradient(cx, floorY, 0, cx, floorY, fw);
-        fg.addColorStop(0, rgb(2, 0.32)); fg.addColorStop(1, rgb(2, 0));
+        fg.addColorStop(0, pale(3, 4, 0.3, 0.35, 0.26)); fg.addColorStop(1, pale(3, 4, 0.3, 0.35, 0));
         ctx.fillStyle = fg;
         ctx.beginPath(); ctx.ellipse(cx, floorY, fw, fw * 0.22, 0, 0, TAU); ctx.fill();
       }
-      // The outer glow: brighter while her voice is up, like the ripples raising the globe's points.
+      // The outer halo: pale, and brighter while her voice is up, like the ripples raising the globe's points.
       const glow = ctx.createRadialGradient(x0, y0, gr * 0.4, x0, y0, gr * 1.85);
       const ga = 0.75 + g.wavy * 0.45;
-      glow.addColorStop(0, rgb(2, 0.26 * ga)); glow.addColorStop(0.55, rgb(1, 0.11 * ga)); glow.addColorStop(1, rgb(1, 0));
+      glow.addColorStop(0, pale(3, 4, 0.4, 0.35, 0.18 * ga)); glow.addColorStop(0.55, pale(3, 3, 0, 0.35, 0.07 * ga)); glow.addColorStop(1, pale(3, 3, 0, 0.35, 0));
       ctx.fillStyle = glow;
       ctx.beginPath(); ctx.arc(x0, y0, gr * 1.85, 0, TAU); ctx.fill();
-      // The globe itself: a shaded sphere lit from the top left, as the points are lit, its brightest
-      // toward the pale mint; a faint shell rides out on the voice's crest.
-      const sph = ctx.createRadialGradient(x0 - gr * 0.34, y0 - gr * 0.42, gr * 0.1, x0, y0, gr * 1.02);
-      sph.addColorStop(0, rgb(3, 0.95)); sph.addColorStop(0.45, rgb(2, 0.72)); sph.addColorStop(0.8, rgb(1, 0.5)); sph.addColorStop(1, rgb(1, 0.1));
+      // The globe itself: a botanical glow — a warm pale-yellow white at the centre, gentle yellow-green
+      // through the body, warming to ivory and deepening to a soft leaf-yellow at the very edge, where
+      // the concept's light gathers.
+      const sph = ctx.createRadialGradient(x0 - gr * 0.08, y0 - gr * 0.1, gr * 0.08, x0, y0, gr * 1.04);
+      sph.addColorStop(0, pale(3, 4, 0.55, 0.5, 0.98)); sph.addColorStop(0.5, pale(3, 4, 0.25, 0.4, 0.96)); sph.addColorStop(0.8, pale(3, 3, 0, 0.5, 0.94)); sph.addColorStop(0.93, pale(3, 4, 0.5, 0.35, 0.95)); sph.addColorStop(1, pale(4, 3, 0.25, 0.15, 0.92));
       ctx.fillStyle = sph;
       ctx.beginPath(); ctx.ellipse(x0, y0, gr * g.sx, gr * g.sy, 0, 0, TAU); ctx.fill();
+      // A faint luminous echo just off the surface while she speaks, where the globe's crest would ride.
       if (g.wavy > 0.2) {
-        ctx.strokeStyle = rgb(2, 0.16);
-        ctx.lineWidth = Math.max(1, 0.22 * scale);
+        ctx.strokeStyle = pale(3, 4, 0.3, 0.35, 0.04 + 0.08 * g.wavy);
+        ctx.lineWidth = Math.max(1, 0.3 * scale);
         ctx.beginPath(); ctx.ellipse(x0, y0, gr * (1 + 0.13 * g.wavy) * g.sx, gr * (1 + 0.13 * g.wavy) * g.sy, 0, 0, TAU); ctx.stroke();
       }
-      // The heart: ivory at the core, fading into the mint; dimmer asleep, a line on a blink (its ry).
+      // The heart as the concept has it: not a spot but a diffuse bright glow at the centre, its reach and
+      // strength still the heart's own (swelling with the voice, dim asleep, flattening on a blink).
       const hx = x0 + g.heart.x * scale, hy = y0 + g.heart.y * scale;
-      const hrx = Math.max(0.6, g.heart.r * scale), hry = Math.max(0.4, g.heart.ry * scale);
+      const hrx = Math.max(0.6, g.heart.r * scale) * 2.6, hry = Math.max(0.4, g.heart.ry * scale) * 2.6;
       const hg = ctx.createRadialGradient(hx, hy, 0, hx, hy, hrx);
-      const ha = g.sleepy ? 0.55 : 1;
-      hg.addColorStop(0, rgb(4, ha)); hg.addColorStop(0.55, rgb(4, 0.85 * ha)); hg.addColorStop(1, rgb(3, 0));
+      const ha = g.sleepy ? 0.5 : 1;
+      hg.addColorStop(0, rgb(4, 0.95 * ha)); hg.addColorStop(0.35, pale(4, 3, 0.35, 0.25, 0.45 * ha)); hg.addColorStop(0.7, pale(3, 3, 0, 0.45, 0.15 * ha)); hg.addColorStop(1, pale(3, 3, 0, 0.45, 0));
       ctx.fillStyle = hg;
       ctx.beginPath(); ctx.ellipse(hx, hy, hrx, hry, 0, 0, TAU); ctx.fill();
-      // The rings: dashed like the globe's (a gap in every nine steps), turning with their offsets, the
-      // inner one's four ticks in ivory.
+      // The starlight grain: fine specks inside the globe, brightening toward the rim, twinkling slowly —
+      // kept very faint, a shimmer in the white rather than a texture of its own.
+      ctx.save();
+      ctx.beginPath(); ctx.ellipse(x0, y0, gr * g.sx, gr * g.sy, 0, 0, TAU); ctx.clip();
+      for (const p of SPECKLES) {
+        const tw = 0.5 + 0.5 * Math.sin((g.t ?? 0) * 0.7 + p.ph), b = (0.5 + 0.8 * Math.hypot(p.x, p.y)) * ha;
+        ctx.fillStyle = p.ivory ? rgb(4, (0.06 + 0.13 * tw) * b) : pale(3, 4, 0.6, 0.45, (0.05 + 0.09 * tw) * b);
+        ctx.beginPath(); ctx.arc(x0 + p.x * gr * g.sx, y0 + p.y * gr * g.sy, Math.max(0.5, p.r * gr), 0, TAU); ctx.fill();
+      }
+      ctx.restore();
+      // The rim light: a soft ivory line where the globe meets the dark.
+      ctx.strokeStyle = rgb(4, 0.32);
+      ctx.lineWidth = Math.max(0.8, 0.14 * scale);
+      ctx.beginPath(); ctx.ellipse(x0, y0, gr * g.sx, gr * g.sy, 0, 0, TAU); ctx.stroke();
+      // The rings, each in its own fine hand: hairlines whole, one segmented (a gap in every nine steps,
+      // as the globe's dashes go), one dotted, two of fine radial ticks — all turning with their offsets,
+      // the tick ring at the globe's old inner radius carrying four small ivory nodes. Paler than the
+      // first pass: colours washed toward white, strokes a fifth finer, alphas down across the set.
+      const ringCol = (ring, a) => ring.mix ? pale(ring.mix[0], ring.mix[1], ring.mix[2], 0.35, a) : pale(ring.level, ring.level, 0, ring.level >= 4 ? 0.1 : 0.4, a);
       for (const ring of g.rings) {
-        const rr = ring.r * scale, steps = Math.max(24, Math.round(ring.r * 6)), step = (TAU * ring.r / steps) * scale;
-        ctx.strokeStyle = rgb(ring.level, ring.level >= 3 ? 0.9 : 0.55);
-        ctx.lineWidth = Math.max(1, ring.width * scale);
-        ctx.setLineDash([step * 8, step]);
-        ctx.lineDashOffset = -ring.off * rr;
-        ctx.beginPath(); ctx.ellipse(x0, y0, rr, rr * 0.96, 0, 0, TAU); ctx.stroke();
-        ctx.setLineDash([]);
-        if (ring.ticks) for (let q = 0; q < 4; q++) {
+        const rr = ring.r * scale;
+        if (ring.kind === 'hair') {
+          ctx.strokeStyle = ringCol(ring, ring.level >= 4 ? 0.38 : 0.32);
+          ctx.lineWidth = Math.max(0.6, ring.width * scale * 0.8);
+          ctx.beginPath(); ctx.ellipse(x0, y0, rr, rr * 0.96, 0, 0, TAU); ctx.stroke();
+        } else if (ring.kind === 'seg') {
+          const steps = Math.max(24, Math.round(ring.r * 6)), step = (TAU * ring.r / steps) * scale;
+          ctx.strokeStyle = pale(3, 4, 0.25, 0.3, 0.6);
+          ctx.lineWidth = Math.max(0.7, ring.width * scale * 0.8);
+          ctx.setLineDash([step * 8, step]);
+          ctx.lineDashOffset = -ring.off * rr;
+          ctx.beginPath(); ctx.ellipse(x0, y0, rr, rr * 0.96, 0, 0, TAU); ctx.stroke();
+          ctx.setLineDash([]);
+        } else if (ring.kind === 'dots') {
+          const n = Math.max(24, Math.round(ring.r * 9));
+          ctx.fillStyle = ringCol(ring, 0.55);
+          for (let i = 0; i < n; i++) {
+            const a = (i / n) * TAU + ring.off;
+            ctx.beginPath(); ctx.arc(x0 + Math.cos(a) * rr, y0 + Math.sin(a) * rr * 0.96, Math.max(0.55, ring.width * scale * 0.36), 0, TAU); ctx.fill();
+          }
+        } else { // ticks: many small radial marks, every sixth a touch longer
+          const n = Math.max(36, Math.round(ring.r * 13));
+          ctx.strokeStyle = ringCol(ring, ring.level >= 3 ? 0.62 : 0.38);
+          ctx.lineWidth = Math.max(0.6, ring.width * scale * 0.34);
+          ctx.beginPath();
+          for (let i = 0; i < n; i++) {
+            const a = (i / n) * TAU + ring.off, len = (i % 6 === 0 ? 0.62 : 0.4) * scale, c = Math.cos(a), s = Math.sin(a);
+            ctx.moveTo(x0 + c * (rr - len / 2), y0 + s * (rr - len / 2) * 0.96);
+            ctx.lineTo(x0 + c * (rr + len / 2), y0 + s * (rr + len / 2) * 0.96);
+          }
+          ctx.stroke();
+        }
+        if (ring.nodes) for (let q = 0; q < 4; q++) {
           const a = q * (TAU / 4) + TAU / 8 + ring.off;
-          ctx.fillStyle = rgb(4, 0.95);
-          ctx.beginPath(); ctx.arc(x0 + Math.cos(a) * rr, y0 + Math.sin(a) * rr * 0.96, Math.max(1.1, ring.width * scale * 1.7), 0, TAU); ctx.fill();
+          ctx.fillStyle = rgb(4, 0.78);
+          ctx.beginPath(); ctx.arc(x0 + Math.cos(a) * rr, y0 + Math.sin(a) * rr * 0.96, Math.max(0.85, ring.width * scale), 0, TAU); ctx.fill();
+        }
+      }
+      // Registration marks, fixed while the rings turn round them: small ivory crosses at the cardinal
+      // points, and — a nod to the concept's circuit traces — a short stub ending in a square node
+      // reaching out from the outer ring at each diagonal.
+      if (g.cross) {
+        const cr = g.cross * scale, len = Math.max(1.2, 0.55 * scale);
+        ctx.strokeStyle = rgb(4, 0.62);
+        ctx.lineWidth = Math.max(0.6, 0.11 * scale);
+        for (let q = 0; q < 4; q++) {
+          const a = q * (TAU / 4), px = x0 + Math.cos(a) * cr, py = y0 + Math.sin(a) * cr * 0.96;
+          ctx.beginPath();
+          ctx.moveTo(px - len, py); ctx.lineTo(px + len, py);
+          ctx.moveTo(px, py - len); ctx.lineTo(px, py + len);
+          ctx.stroke();
+        }
+        if (g.rings.length) {
+          const orr = Math.max(...g.rings.map((r) => r.r)) * scale, sq = Math.max(1, 0.16 * scale);
+          ctx.strokeStyle = pale(3, 4, 0.3, 0.35, 0.34);
+          ctx.fillStyle = pale(3, 4, 0.3, 0.35, 0.42);
+          for (let q = 0; q < 4; q++) {
+            const a = q * (TAU / 4) + TAU / 8, c = Math.cos(a), s = Math.sin(a);
+            const ex = x0 + c * orr * 1.1, ey = y0 + s * orr * 1.1 * 0.96;
+            ctx.beginPath(); ctx.moveTo(x0 + c * orr * 1.02, y0 + s * orr * 1.02 * 0.96); ctx.lineTo(ex, ey); ctx.stroke();
+            ctx.fillRect(ex - sq / 2, ey - sq / 2, sq, sq);
+          }
         }
       }
       // Thinking: the scan arc, brightest at its head, as the globe draws it.
       if (g.think) {
         const rr = g.think.r * scale;
         ctx.lineWidth = Math.max(1, 0.2 * scale); ctx.lineCap = 'round';
-        for (const [f0, f1, lv] of [[0.42, 0.63, 2], [0.21, 0.42, 3], [0, 0.21, 4]]) {
-          ctx.strokeStyle = rgb(lv, 0.9);
+        for (const [f0, f1, col] of [[0.42, 0.63, pale(2, 3, 0.6, 0.4, 0.4)], [0.21, 0.42, pale(3, 3, 0, 0.4, 0.62)], [0, 0.21, rgb(4, 0.85)]]) {
+          ctx.strokeStyle = col;
           ctx.beginPath(); ctx.ellipse(x0, y0, rr, rr * 0.96, 0, g.think.a - f1, g.think.a - f0); ctx.stroke();
         }
       }
