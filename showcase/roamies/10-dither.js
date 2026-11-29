@@ -26,6 +26,10 @@
       const { clamp, rand } = Roamie;
       const S = (n) => Roamie.sfx?.play(n);
       const PAL = o.pal, L = PAL.length - 1;
+      // The palette the current look draws in: its own (Roamie.lookPals) when it has one, else the kit's.
+      // Everything drawn through put (the look itself, hands, particles, bubbles) takes it; the screen's
+      // furniture (background, shadow, the matrix gaps) stays in the kit's palette.
+      const palFor = () => { const p = Roamie.lookPals?.[look]; return p && p.length > L ? p : PAL; };
       const { n: PN, t: PT } = PATTERNS[o.pattern ?? 'bayer4'], PM = PN - 1;
       // The dither pattern is pinned to the screen, or to the body while it follows the cursor (tox, toy: its cell),
       // so the shading doesn't crawl across it as it moves.
@@ -100,7 +104,7 @@
           else if (!clear || solid) { d[i] = GAP[0]; d[i + 1] = GAP[1]; d[i + 2] = GAP[2]; d[i + 3] = solid ? a : 255; }
         }
       };
-      const put = (x, y, lvl = 0) => setPx(x, y, PAL[clamp(lvl, 0, L)]);
+      const put = (x, y, lvl = 0) => setPx(x, y, palFor()[clamp(lvl, 0, L)]);
       // JARVIS draws points that overlap; the brightest one in each cell wins, then they're written once.
       const jbuf = new Map();
       const jput = (x, y, l) => {

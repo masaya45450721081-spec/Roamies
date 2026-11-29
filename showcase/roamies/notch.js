@@ -511,8 +511,11 @@
     else if (st.look === 'nou' && R.nou) R.nou.body(k, CELLS / 2 - 0.5, CELLS / 2 - 0.5, 10.5, jst);
     else if (st.look === 'jarvis' || st.look === 'nou' || !st.look || !R.jarvis) R.jarvis?.body(k, CELLS / 2 - 0.5, CELLS / 2 - 0.5, 10.5, jst);
     else blob(put, jst);
+    // A look with its own palette (Roamie.lookPals) shows in its own colours here too; the rest use PAL.
+    const lp = R.lookPals?.[st.look];
+    const pal = lp ? [null, ...lp.slice(1).map((c) => `rgb(${c.join(',')})`)] : PAL;
     for (const [k, l] of buf) {
-      gctx.fillStyle = PAL[clamp(l, 1, L)];
+      gctx.fillStyle = pal[clamp(l, 1, L)];
       gctx.fillRect((k % CELLS) * px, Math.floor(k / CELLS) * px, px, px);
     }
   };

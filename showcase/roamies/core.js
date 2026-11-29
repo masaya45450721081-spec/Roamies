@@ -23,6 +23,15 @@
     const n = s?.notch; R.safe.notch = n && +n.w > 0 ? { x: +n.x || 0, w: +n.w, h: +n.h || 32 } : null; };
   R.origin = { x: 0, y: 0 };
 
+  // Per-look palettes for the LED looks: the same five levels (0 darkest to 4 brightest) in a look's own
+  // colours, for looks the shared mint-teal ramp doesn't describe. A look not listed here draws in the
+  // kit's palette, exactly as before. Capri is a neon glitch hologram (hot-pink hair, lime skin, a pale
+  // cyan jaw and teeth); Nou's mint runs warm at the top, so her rings and heart read ivory.
+  R.lookPals = {
+    capri: [[8, 8, 14], [205, 22, 110], [236, 44, 142], [138, 230, 46], [168, 244, 226]],
+    nou: [[4, 16, 18], [14, 92, 96], [40, 196, 184], [150, 246, 210], [247, 235, 199]],
+  };
+
   // Damped 1D spring, used for squash/pop.
   class Spring {
     constructor(k = 170, c = 11) { this.k = k; this.c = c; this.x = 0; this.v = 0; }
