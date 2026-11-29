@@ -31,6 +31,7 @@ import {
 import { feedbackOf, foldInput, rateTarget, foldPrompt, lessonInput, lessonPrompt, memoryInput, memoryPrompt, oneShot, parseBrain, parseLesson, parseSkill, shouldLearn, skillInput, skillPrompt, soundsWrong, transcript } from './brain.mjs';
 import { briefNote } from './brief.mjs';
 import { createHubWatch, hubWaitText } from './hubwatch.mjs';
+import { createCardWatch, windowLines } from './cardwatch.mjs';
 import { CHECK_MS, DEFAULT_DISTRACTIONS, check as focusCheck, parseDistractions, startBlock } from './focus.mjs';
 import { saveCardImage } from './cardimage.mjs';
 import { cleanWakeName, wakeName, wakeNameSent } from './wakename.mjs';
@@ -1533,10 +1534,21 @@ const hub = createHubWatch({
   home: HOME, log: (kind, data) => logLine(kind, data),
   onWaiting: (w) => ui({ kind: 'hub_wait', on: w.on, soft: w.soft, count: w.count, text: hubWaitText(w, (langInfo?.id ?? '').startsWith('ja') ? 'ja' : 'en') }),
 });
+// The approval-card watcher (cardwatch.mjs): polls the Muse app's window for an approval card and
+// passes it on through the same desk (card ids start "card:"), so the character speaks up when a card
+// appears instead of the user finding it by chance. Reading only — approving stays approval-B.
+const card = createCardWatch({
+  log: (kind, data) => logLine(kind, data),
+  read: async () => {
+    try { return windowLines(await hands('ui', 'app:Muse')); }
+    catch (e) { if (/No matching window/i.test(String(e?.message ?? e))) return null; throw e; }
+  },
+});
+if (HANDS_OK) card.start();
 const desk = newsDesk({
   gates: () => ({ busy, queued, barOpen: !!barAsk, voice: voiceBusy, saidPending, autoListen: !!autoTurn, asking: pending.size > 0, onboarding, intro: !!intro, loggingIn: !!loggingIn }),
-  news: () => [...agents.news(), ...hub.news()],
-  markTold: (ids) => { agents.markTold(ids); hub.markTold(ids); },
+  news: () => [...agents.news(), ...hub.news(), ...card.news()],
+  markTold: (ids) => { agents.markTold(ids); hub.markTold(ids); card.markTold(ids); },
   userName,
   enqueue: (text, ids) => enqueue(text, { news: ids }), say: (text, mood) => say(text, mood),
   signedIn: () => signedIn.size > 0 && [...signedIn.values()].some(Boolean),
