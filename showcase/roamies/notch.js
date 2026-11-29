@@ -484,10 +484,17 @@
   // ---------- the globe ----------
   const CELLS = 28;
   const gctx = globe.getContext('2d');
+  let globeSS = 1; // the lens canvas's supersample factor (Nou smooth: 3, everyone else: 1)
   const drawGlobe = (dt) => {
     const dpr = devicePixelRatio || 1, px = Math.max(1, Math.round(dpr));
-    if (globe.width !== CELLS * px) { globe.width = globe.height = CELLS * px; }
-    gctx.clearRect(0, 0, globe.width, globe.height);
+    // Nou is drawn smooth in the lens too (jarvis.js), so her canvas gets three times the resolution to
+    // draw into and loses the pixelated scaling; every other look keeps the cell grid exactly as it was.
+    // All drawing below is in the same cell units either way (the transform absorbs the factor).
+    const SS = st.look === 'nou' && R.nou?.smoothGeom ? 3 : 1;
+    if (globe.width !== CELLS * px * SS) { globe.width = globe.height = CELLS * px * SS; }
+    if (SS !== globeSS) { globeSS = SS; globe.style.imageRendering = SS > 1 ? 'auto' : ''; }
+    gctx.setTransform(SS, 0, 0, SS, 0, 0);
+    gctx.clearRect(0, 0, CELLS * px, CELLS * px);
     const buf = new Map();
     const put = (x, y, l) => {
       const gx = Math.round(x), gy = Math.round(y);
@@ -506,15 +513,22 @@
     const k = { put, L, th: () => 0 };
     const person = R.people?.[st.look];
     // The lens shows whoever was picked: an orb (JARVIS's globe, Nou's ringed globe), a person (head and
-    // shoulders), or the Roamie's blob.
+    // shoulders), or the Roamie's blob. Nou's is painted smooth when her smooth path is there, from the
+    // same state the globe would use; anything else (or a smooth failure) draws the globe as before.
+    let smooth = false;
     if (person) person.body(k, CELLS / 2 - 0.5, CELLS / 2 + 3, 10, jst);
+    else if (st.look === 'nou' && R.nou?.smoothGeom) {
+      const g = R.nou.smoothGeom(jst, 10.5);
+      if (g) smooth = R.nou.smoothDraw(gctx, (CELLS / 2 - 0.5) * px, (CELLS / 2 - 0.5) * px, px, g, R.lookPals?.nou ?? [[4, 16, 18], [14, 92, 96], [40, 196, 184], [120, 255, 226], [230, 255, 250]]);
+      if (!smooth) R.nou.body(k, CELLS / 2 - 0.5, CELLS / 2 - 0.5, 10.5, jst);
+    }
     else if (st.look === 'nou' && R.nou) R.nou.body(k, CELLS / 2 - 0.5, CELLS / 2 - 0.5, 10.5, jst);
     else if (st.look === 'jarvis' || st.look === 'nou' || !st.look || !R.jarvis) R.jarvis?.body(k, CELLS / 2 - 0.5, CELLS / 2 - 0.5, 10.5, jst);
     else blob(put, jst);
     // A look with its own palette (Roamie.lookPals) shows in its own colours here too; the rest use PAL.
     const lp = R.lookPals?.[st.look];
     const pal = lp ? [null, ...lp.slice(1).map((c) => `rgb(${c.join(',')})`)] : PAL;
-    for (const [k, l] of buf) {
+    if (!smooth) for (const [k, l] of buf) {
       gctx.fillStyle = pal[clamp(l, 1, L)];
       gctx.fillRect((k % CELLS) * px, Math.floor(k / CELLS) * px, px, px);
     }
