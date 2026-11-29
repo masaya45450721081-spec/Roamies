@@ -154,6 +154,8 @@
     const tctx = tcan.getContext('2d');
     let b = null, dying = [], now = 0, W = 800, H = 600, mouthT = 0, mouthMode = null, gestT = 0;
     let tool = null, lastPose = null, lookAt = null, actUntil = 0, typedAt = -9;
+    // The ambient waiting line (waitLine below): the thought bubble it opened, its handle and its text.
+    let waitBb = null, waitH = null, waitText = null;
     // Context handed to tool performances (agent-tools.js): timing, sounds and the face; the task tag shows the rest.
     const C = {
       k, sq: k.sq, face, S: k.S,
@@ -886,6 +888,25 @@
         return h;
       },
       hush: () => { if (b) close(b); },
+      // An ambient waiting line (a hub request is with Muse, unanswered): a thought that stays up until
+      // cleared, so the wait is visible — the thought pose is the character's thinking look. It is a status,
+      // never a block: it won't take the stage from a bubble or a tool (returns false then, and the host
+      // retries), a real bubble opening replaces it like any thought, and it never summons the Sidekick
+      // when she's away. Clearing ends the thought only if it's still the one on stage.
+      waitLine: (text) => {
+        const line = String(text ?? '');
+        if (waitBb && b === waitBb && waitBb.kind === 'thought' && waitText === line) return true; // already up
+        if (tool || !visible() || (b && b !== waitBb)) return false;
+        if (b === waitBb && waitBb.kind !== 'thought') return false; // our thought was morphed into a reply
+        if (b === waitBb) close(waitBb); // our thought, with older words (the wait softened): swap it
+        waitH = open('thought', line, { stream: true });
+        waitBb = b; waitText = line;
+        return true;
+      },
+      clearWaitLine: () => {
+        if (waitBb && b === waitBb && waitBb.kind === 'thought') waitH?.end();
+        waitBb = null; waitH = null; waitText = null;
+      },
       // Act out an emote (wave, hype, upset, remind, motivate). Skipped while a tool is on stage.
       act: (name) => { if (tool) return false; ensureShown(); actUntil = now + (k.presence === 'in' ? 4.2 : 3.3); k.startAct(name); return true; },
       show: ({ summoned = false, variant } = {}) => {

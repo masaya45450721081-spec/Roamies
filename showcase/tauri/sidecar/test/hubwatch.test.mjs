@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-const { createHubWatch, hubItem } = await import('../hubwatch.mjs');
+const { createHubWatch, hubItem, hubWaiting, hubWaitText, hubReqId, hubResId, WAIT_STALE_MS } = await import('../hubwatch.mjs');
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'roamies-hubwatch-test-'));
 process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
@@ -78,5 +78,80 @@ w2.stop();
 const w3 = createHubWatch({ home: TMP, dir: HUB, stateFile: state('b'), launchAt: Date.now() + 60_000 });
 w3.scan();
 assert.ok(!w3.news().some((x) => x.id === 'hub:outbox/key.pem'), 'the blocked file stays buried over a restart');
+
+// ---------- the waiting state ----------
+// File names: only req-<id>.md / res-<id>.md carry an id; a status file is progress, not an answer.
+assert.equal(hubReqId('req-20261129-143005.md'), '20261129-143005');
+assert.equal(hubReqId('res-20261129-143005.md'), null);
+assert.equal(hubReqId('req-.md'), null);
+assert.equal(hubResId('res-20261129-143005.md'), '20261129-143005');
+assert.equal(hubResId('status-20261129-143005.md'), null, 'a status file is not an answer');
+assert.equal(hubResId('res-20261129-143005.txt'), null);
+
+// hubWaiting: a request with no answer is outstanding and the state is active while it's young; answered
+// ones drop out; the wait lasts until all are answered; all-old softens; ages come from the files, so a
+// pre-existing old request (the first scan after a launch) is only ever soft.
+{
+  const now = 1_000_000_000_000;
+  assert.deepEqual(hubWaiting([], new Set(), now), { on: false, soft: false, count: 0, since: null, ids: [] });
+  const one = hubWaiting([{ id: 'a', at: now - 1000 }], new Set(), now);
+  assert.deepEqual(one, { on: true, soft: false, count: 1, since: now - 1000, ids: ['a'] });
+  assert.equal(hubWaiting([{ id: 'a', at: now - 1000 }], new Set(['a']), now).on, false, 'an answered request is not outstanding');
+  const two = hubWaiting([{ id: 'a', at: now - 1000 }, { id: 'b', at: now - 2000 }], new Set(['a']), now);
+  assert.deepEqual([two.on, two.count, two.since], [true, 1, now - 2000], 'one answered, one not: still waiting on the other');
+  const stale = hubWaiting([{ id: 'a', at: now - WAIT_STALE_MS - 1 }], new Set(), now);
+  assert.deepEqual([stale.on, stale.soft], [true, true], 'an old unanswered request only softens, never vanishes');
+  const mixed = hubWaiting([{ id: 'a', at: now - WAIT_STALE_MS - 1 }, { id: 'b', at: now - 5 }], new Set(), now);
+  assert.equal(mixed.soft, false, 'one young request keeps the state active');
+  assert.equal(hubWaiting([{ id: 'a', at: now + 5000 }], new Set(), now).soft, false, 'a future mtime (clock skew) counts as just asked');
+}
+
+// The line itself, in both languages, active and softened, one and many.
+assert.equal(hubWaitText({ soft: false, count: 1 }, 'ja'), 'Muse の返事を待っています');
+assert.match(hubWaitText({ soft: false, count: 2 }, 'ja'), /2件/);
+assert.equal(hubWaitText({ soft: true, count: 1 }, 'ja'), 'Muse の返事はまだ来ていません');
+assert.equal(hubWaitText({ soft: false, count: 1 }, 'en'), "Waiting for Muse's reply");
+assert.match(hubWaitText({ soft: false, count: 3 }, 'en'), /\(3\)/);
+assert.equal(hubWaitText({ soft: true, count: 1 }, 'en'), 'Still no reply from Claude');
+
+// The watcher on a hub with an inbox: a request landing turns the state on, its answer turns it off, and
+// each change is reported once. State comes from the folders alone, so a fresh watcher (a restart) sees
+// the same wait; an old request is soft from the very first scan.
+const HUB2 = path.join(TMP, 'hub2');
+fs.mkdirSync(path.join(HUB2, 'inbox'), { recursive: true });
+fs.mkdirSync(path.join(HUB2, 'outbox'), { recursive: true });
+const seen = [];
+let clock = Date.now();
+const w4 = createHubWatch({ home: TMP, dir: HUB2, stateFile: state('c'), onWaiting: (s) => seen.push(s), nowFn: () => clock });
+w4.scan();
+assert.equal(w4.waiting().on, false, 'no requests: no wait');
+assert.equal(seen.length, 0, 'and nothing reported');
+fs.writeFileSync(path.join(HUB2, 'inbox', 'req-20261129-150000.md'), '# テスト\nお願いします。');
+w4.scan();
+assert.deepEqual([w4.waiting().on, w4.waiting().soft, w4.waiting().count], [true, false, 1], 'a fresh request: actively waiting');
+assert.equal(seen.length, 1, 'the change was reported');
+assert.equal(seen[0].on, true);
+w4.scan();
+assert.equal(seen.length, 1, 'no change, no new report');
+fs.writeFileSync(path.join(HUB2, 'outbox', 'status-20261129-150000.md'), '作業中');
+w4.scan();
+assert.equal(w4.waiting().on, true, 'a status file is progress, not an answer: still waiting');
+clock += WAIT_STALE_MS + 1000;
+w4.scan();
+assert.deepEqual([w4.waiting().on, w4.waiting().soft], [true, true], 'past the threshold the wait softens');
+assert.equal(seen.length, 2, 'the softening was reported');
+assert.equal(seen[1].soft, true);
+fs.writeFileSync(path.join(HUB2, 'outbox', 'res-20261129-150000.md'), '# 回答\nできました。');
+w4.scan();
+assert.equal(w4.waiting().on, false, 'the answer ends the wait');
+assert.equal(seen.length, 3, 'and that was reported too');
+// A restart mid-wait: a new watcher over the same folders (its own state file) recovers the wait as it
+// stands — here an old unanswered request, soft from its first scan, never an active alarm.
+fs.writeFileSync(path.join(HUB2, 'inbox', 'req-20261129-090000.md'), '# 朝の依頼\nまだ来ていません。');
+const old = new Date(clock - WAIT_STALE_MS - 60_000);
+fs.utimesSync(path.join(HUB2, 'inbox', 'req-20261129-090000.md'), old, old);
+const w5 = createHubWatch({ home: TMP, dir: HUB2, stateFile: state('d'), nowFn: () => clock });
+w5.scan();
+assert.deepEqual([w5.waiting().on, w5.waiting().soft, w5.waiting().count], [true, true, 1], 'a restart recovers the wait from the folders, soft for an old request');
 
 console.log('hubwatch tests: passed');
