@@ -80,6 +80,9 @@ console.log = console.info = (...a) => console.error(...a);
 const send = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 // While the setup guide is open, Sidekick talks through it instead of the desktop overlay.
 let onboarding = false;
+// The console window (the main window, below with the panel's section) is up: the chat's messages are
+// mirrored to it while it is. Declared here because ui() runs before that section is reached.
+let consoleOpen = false;
 let focusBlock = null, focusTimer = null; // focus mode (below)
 let firedReminders = []; // [{ id, at }]: what went off lately, so "snooze" alone knows which (snooze.mjs)
 let syncInfo = { at: null, error: null }, syncing = null, syncSoonTimer = null, syncKey = null, syncAllowOnce = false; // memory sync (below)
@@ -95,6 +98,9 @@ const ui = (msg) => {
     if (guideVoices.has(msg.id)) { if (msg.end) guideVoices.delete(msg.id); return send({ type: 'onboard', msg }); }
   }
   if (intro && msg.kind === 'agent') return send({ type: 'onboard', msg: { kind: 'chat', e: msg.e } });
+  // The console window shows the same conversation: agent events, things said outside a turn, and
+  // questions (its answers come back as {type:'answer'}, like the overlay's).
+  if (consoleOpen && ['agent', 'say', 'ask', 'cancel_ask'].includes(msg.kind)) send({ type: 'console', msg: { kind: 'ui', msg } });
   send({ type: 'ui', msg });
 };
 const ob = (msg) => send({ type: 'onboard', msg });
@@ -1532,7 +1538,7 @@ let voiceBusy = false, saidPending = false, saidCap = null;
 // The line's language follows the speech language the helper settled on, Japanese when that's Japanese.
 const hub = createHubWatch({
   home: HOME, log: (kind, data) => logLine(kind, data),
-  onWaiting: (w) => ui({ kind: 'hub_wait', on: w.on, soft: w.soft, count: w.count, text: hubWaitText(w, (langInfo?.id ?? '').startsWith('ja') ? 'ja' : 'en') }),
+  onWaiting: (w) => { ui({ kind: 'hub_wait', on: w.on, soft: w.soft, count: w.count, text: hubWaitText(w, (langInfo?.id ?? '').startsWith('ja') ? 'ja' : 'en') }); pushConsole(); },
 });
 // The approval-card watcher (cardwatch.mjs): polls the Muse app's window for an approval card and
 // passes it on through the same desk (card ids start "card:"), so the character speaks up when a card
@@ -2407,6 +2413,7 @@ function menu() {
   const items = [
     { id: 'status', label: status, enabled: false },
     { sep: true },
+    { id: 'console', label: 'Open Console…' },
     { id: 'panel', label: 'Open Panel…' },
     { id: 'show', label: `Show ${lookName()}`, ...(HOTKEYS_OK ? { accel: keys().summon } : {}) },
     { id: 'ask', label: `Ask ${lookName()}…`, enabled: !busy },
@@ -2426,6 +2433,7 @@ function menu() {
 // state when it opens and gets it again after each change, at most once per tick, only while it's open.
 let panelOpen = false, panelQueued = false, panelAt = 0;
 function panel() {
+  pushConsole(); // the console window refreshes on the same changes (it no-ops while it's closed)
   if (!panelOpen || panelQueued) return;
   panelQueued = true;
   setImmediate(() => { panelQueued = false; if (panelOpen) { send({ type: 'panel', msg: { kind: 'state', state: { ...panelState(), tab: panelTab } } }); panelTab = null; } });
@@ -2511,6 +2519,39 @@ function panelState() {
     intro: !!intro,
     // The latest error anyone saw, for Copy last error.
     problem: lastProblem ? { code: lastProblem.code, at: lastProblem.at } : null,
+  };
+}
+
+// ---------- console ----------
+// The main window (opened from the icon; the panel stays settings-only): the chat, what I remember, and
+// the work board. Like the panel it asks for the state when it opens and gets it again after each change
+// (pushConsole rides on panel()'s calls and the hub's waiting changes), at most once per tick, only while
+// it's open. Its chat is the same conversation: ui() mirrors the agent's events here, the words typed in
+// it come back as a console_say and go through enqueue like any other request, and its questions are
+// answered with {type:'answer'}, the overlay's own path. Memory edits are the panel's menu actions.
+let consoleQueued = false;
+function pushConsole() {
+  if (!consoleOpen || consoleQueued) return;
+  consoleQueued = true;
+  setImmediate(() => { consoleQueued = false; if (consoleOpen) send({ type: 'console', msg: { kind: 'state', state: consoleState() } }); });
+}
+function consoleState() {
+  const mine = userDefault(config, routed, defaultPick), current = getModel(mine.model);
+  return {
+    version: VERSION, name: lookName(), look: config.look ?? 'classic',
+    status: busy ? { state: 'busy', text: activity.doing() ?? 'Thinking' } : loggingIn ? { state: 'busy', text: loginStatus || `Signing in to ${PROVIDER_LABELS[loggingIn]}` } : current ? { state: 'ready', text: 'Ready' } : { state: 'off', text: 'Not signed in' },
+    busy,
+    // What I remember and the commitments, in the panel's own shapes, from the same store reads.
+    facts: listFacts().slice().reverse().map((f) => ({ id: f.id, text: f.text })),
+    commitments: openCommitments().map((c) => ({ id: c.id, text: c.text, due: c.due ?? null, when: c.due ? `${fmtWhen(c.due)}${c.repeat ? ` · repeats ${repeatLabel(c.repeat)}` : ''}` : '', overdue: !!(c.due && c.due < Date.now()), repeat: c.repeat ?? null })),
+    // The work board, read-only: the hub watcher's waiting state and its answers and digests (its own
+    // reading of the hub clone, checkRead and all), and the approval-card watcher's current card.
+    work: {
+      hubDir: hub.dir,
+      waiting: hub.waiting(),
+      items: hub.board(),
+      card: card.current() ? { summary: card.current().summary } : null,
+    },
   };
 }
 
@@ -2668,6 +2709,7 @@ async function onMenu(id, via) {
     say('Fresh start. What are we doing?', 'happy');
   } else if (id.startsWith('forget:')) { await forgetFact(id.slice(7)); menu(); }
   else if (id === 'panel') send({ type: 'panel_show' });
+  else if (id === 'console') send({ type: 'console_show' });
   else if (id === 'quit') send({ type: 'quit' });
   // The panel asks first in its own words, so this one doesn't ask again.
   else if (id === 'forgetall:yes') { const n = await clearFacts(); menu(); panelNote(`Forgot ${n} thing${n === 1 ? '' : 's'}.`); }
@@ -3114,6 +3156,11 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'panel_open') { panelOpen = true; panelAt = Date.now(); logLine('panel_open', {}); if (VOICE_OK) send({ type: 'voice_mics' }); Promise.all([refreshAuth(), signedIn.get('local') && syncLocal(), tts().local && speech.checkLocal()]).catch(() => {}).finally(() => { panel(); refreshCatalogs(); }); }
   else if (m.type === 'diagnostics') { shellInfo?.(m); shellInfo = null; }
   else if (m.type === 'panel_closed') { panelOpen = false; logLine('panel_closed', { why: String(m.why ?? ''), ms: Date.now() - panelAt }); }
+  // The console window: open (the shell also sends this when it's brought forward, so the board is
+  // fresh), closed, and the words typed into its chat — a request like any other, through enqueue.
+  else if (m.type === 'console_open') { consoleOpen = true; logLine('console_open', {}); pushConsole(); }
+  else if (m.type === 'console_closed') { consoleOpen = false; logLine('console_closed', {}); }
+  else if (m.type === 'console_say' && typeof m.text === 'string') { const t = m.text.trim().slice(0, 4000); if (t) enqueue(t); }
   else if (m.type === 'panel_key' && typeof m.provider === 'string' && typeof m.key === 'string') {
     const id = typeof m.kind === 'string' ? m.kind : m.provider;
     const label = PROVIDER_LABELS[m.provider] ?? m.provider;

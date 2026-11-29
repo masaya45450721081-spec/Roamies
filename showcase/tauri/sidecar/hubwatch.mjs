@@ -78,7 +78,7 @@ export function createHubWatch({ home, dir = process.env.ROAMIES_HUB_DIR || path
     const s = readJson(stateFile, { backup: true });
     if (s?.version !== 1 || s.dir !== dir || !s.files || typeof s.files !== 'object') return;
     // Anything remembered was first seen before this launch, so it counts as old news (agents.mjs's rule).
-    for (const [rel, e] of Object.entries(s.files)) if (e && typeof e.sig === 'string') files.set(rel, { sig: e.sig, told: !!e.told, old: true, item: null });
+    for (const [rel, e] of Object.entries(s.files)) if (e && typeof e.sig === 'string') files.set(rel, { sig: e.sig, told: !!e.told, old: true, item: null, at: 0 });
   };
   const save = () => {
     const out = {};
@@ -103,8 +103,9 @@ export function createHubWatch({ home, dir = process.env.ROAMIES_HUB_DIR || path
         const rel = `${sub}/${name}`;
         seen.add(rel);
         const sig = `${st.size}:${Math.round(st.mtimeMs)}`;
-        if (files.get(rel)?.sig === sig) continue;
-        files.set(rel, { sig, told: false, old: st.mtimeMs < launchAt, item: null });
+        const prev = files.get(rel);
+        if (prev?.sig === sig) { if (!prev.at) prev.at = st.mtimeMs; continue; }
+        files.set(rel, { sig, told: false, old: st.mtimeMs < launchAt, item: null, at: st.mtimeMs });
         changed = true;
       }
     }
@@ -137,21 +138,41 @@ export function createHubWatch({ home, dir = process.env.ROAMIES_HUB_DIR || path
     if (changed) { try { onWaiting({ ...next }); } catch { /* a display callback must never break the watch */ } }
   };
 
+  /** One file's news item, built once per version and kept on its entry: the file's words go through
+   *  checkRead first, and a file safety blocks (or one that vanished mid-scan) is buried — marked told,
+   *  never passed on — and reads as null here, exactly as it stays out of news(). */
+  const itemFor = (rel, e) => {
+    if (e.item) return e.item;
+    const abs = path.join(dir, rel);
+    const v = checkRead(abs, home);
+    if (v.level === BLOCK) { e.told = true; save(); log('hub_blocked', { rel, reason: v.reason }); return null; }
+    let text;
+    try { text = readHead(abs); } catch { e.told = true; save(); return null; }
+    e.item = hubItem({ rel, name: path.basename(rel), text, place: abs, old: e.old });
+    return e.item;
+  };
+
   const news = () => {
     const out = [];
     for (const [rel, e] of files) {
       if (e.told) continue;
-      if (!e.item) {
-        const abs = path.join(dir, rel);
-        const v = checkRead(abs, home);
-        if (v.level === BLOCK) { e.told = true; save(); log('hub_blocked', { rel, reason: v.reason }); continue; }
-        let text;
-        try { text = readHead(abs); } catch { e.told = true; save(); continue; }
-        e.item = hubItem({ rel, name: path.basename(rel), text, place: abs, old: e.old });
-      }
-      out.push(e.item);
+      const item = itemFor(rel, e);
+      if (item) out.push(item);
     }
     return out.sort((a, b) => (a.old - b.old) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  };
+
+  /** The work board (the console window's Work view): every answer and digest on file, newest first,
+   *  told or not, with the same outcome line news() would use. A file safety blocks is left out, as it
+   *  is from news. Read-only: asking for the board never marks anything told. */
+  const board = (limit = 30) => {
+    const out = [];
+    for (const [rel, e] of files) {
+      const item = itemFor(rel, e);
+      if (!item) continue;
+      out.push({ rel, sub: rel.split('/')[0], name: item.title, outcome: item.outcome, told: e.told, old: e.old, at: e.at ?? 0 });
+    }
+    return out.sort((a, b) => (b.at - a.at) || (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0)).slice(0, Math.max(0, limit));
   };
 
   const markTold = (ids) => {
@@ -196,5 +217,5 @@ export function createHubWatch({ home, dir = process.env.ROAMIES_HUB_DIR || path
     watchers = [];
   };
 
-  return { dir, scan, news, markTold, start, stop, waiting: () => ({ ...waitState }) };
+  return { dir, scan, news, board, markTold, start, stop, waiting: () => ({ ...waitState }) };
 }

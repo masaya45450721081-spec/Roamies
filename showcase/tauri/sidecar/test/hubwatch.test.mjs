@@ -154,4 +154,27 @@ const w5 = createHubWatch({ home: TMP, dir: HUB2, stateFile: state('d'), nowFn: 
 w5.scan();
 assert.deepEqual([w5.waiting().on, w5.waiting().soft, w5.waiting().count], [true, true, 1], 'a restart recovers the wait from the folders, soft for an old request');
 
+// ---------- the work board ----------
+// board(): every answer and digest on file, newest first, told or not, with news()'s outcome line; a
+// blocked file is left out; asking never marks anything told.
+{
+  const w6 = createHubWatch({ home: TMP, dir: HUB, stateFile: state('e'), launchAt: Date.now() + 60_000 });
+  // Known mtimes, so the order is the files' and not the filesystem's mood.
+  const older = new Date(Date.now() - 120_000), newer = new Date(Date.now() - 60_000);
+  fs.utimesSync(path.join(HUB, 'digest', '2026-11-29-instagram.md'), older, older);
+  fs.utimesSync(path.join(HUB, 'outbox', 'res-20261129-1200.md'), newer, newer);
+  w6.scan();
+  const b = w6.board();
+  assert.deepEqual(b.map((x) => x.name), ['res-20261129-1200.md', '2026-11-29-instagram.md'], 'newest first, and the blocked key.pem is not on the board');
+  assert.equal(b[0].outcome, 'Chocolate の件', "the board uses news()'s outcome line");
+  assert.equal(b[0].sub, 'outbox');
+  assert.equal(b[1].sub, 'digest');
+  assert.equal(b[0].told, false);
+  assert.equal(b[0].at, newer.getTime());
+  assert.equal(w6.news().length, 2, 'asking for the board told nothing');
+  w6.markTold(['hub:outbox/res-20261129-1200.md']);
+  assert.equal(w6.board()[0].told, true, 'a told file stays on the board, marked told');
+  assert.equal(w6.board(1).length, 1, 'the limit holds');
+}
+
 console.log('hubwatch tests: passed');
