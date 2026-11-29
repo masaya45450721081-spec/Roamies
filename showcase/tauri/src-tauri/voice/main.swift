@@ -477,19 +477,38 @@ final class AutoGain {
 // after a sentence end). Near-misses the recogniser really writes count too ("Romies", "Roamie's", "Roomies").
 // The name can be the user's own ("Hey Jarvis"); the greeting stays, so the name alone in a sentence never wakes it.
 enum WakeWord {
-    static let greetings: Set<String> = ["hey", "hi", "hay", "heya", "hiya"]
+    static let greetings: Set<String> = ["hey", "hi", "hay", "heya", "hiya", "ヘイ", "ねえ"]
     static let defaultNames = ["roamies", "roamie"]
+    // How the recogniser writes a name it hears: "Nou" is pronounced almost exactly like the English
+    // "new", so it comes back "new" (or "noo" / "nu"), and a Japanese transcript writes ヌー (ニュー for
+    // the "new" reading). The spellings count as the name itself. Mirrors WAKE_ALIASES in the sidecar's
+    // wakename.mjs — keep the two in step.
+    static let aliases: [String: [String]] = ["nou": ["new", "noo", "nu", "ヌー", "ニュー"]]
     // Set and read on the main thread.
     private(set) static var names = defaultNames
     /// The chosen name as a word for the recogniser's hints ("Jarvis"); nil for Roamies.
     private(set) static var custom: String?
-    static var hints: [String] { ["Roamies", "Roamie", "JARVIS"] + (custom.map { [$0] } ?? []) }
+    static var hints: [String] {
+        var h = ["Roamies", "Roamie", "JARVIS"]
+        if let c = custom {
+            h.append(c)
+            // The name's Japanese spellings as hints too, so a Japanese recogniser hears them as words.
+            h += (aliases[c.lowercased()] ?? []).filter { $0.unicodeScalars.allSatisfy { !$0.isASCII } }
+        }
+        return h
+    }
 
-    /// Sets the name after the greeting; nil, "" or Roamies goes back to Roamies. Letters only, 4 to 20 of them;
-    /// anything else is refused (returns false) and the name stays as it was.
+    /// Sets the name after the greeting; nil, "" or Roamies goes back to Roamies. Letters only, 4 to 20 of
+    /// them; anything else is refused (returns false) and the name stays as it was. A name with known
+    /// recogniser spellings ("Nou") is taken at three letters: only its own spellings wake it.
     @discardableResult static func setName(_ raw: String?) -> Bool {
         let w = (raw ?? "").lowercased().filter { $0.isLetter }
         if w.isEmpty || defaultNames.contains(w) { names = defaultNames; custom = nil; return true }
+        if let spellings = aliases[w] {
+            names = [w] + spellings
+            custom = w.prefix(1).uppercased() + w.dropFirst()
+            return true
+        }
         guard w.count >= 4, w.count <= 20 else { return false }
         names = [w]
         custom = w.prefix(1).uppercased() + w.dropFirst()
@@ -498,6 +517,7 @@ enum WakeWord {
 
     /// Whether a heard word (within the allowed edits) is shaped like the name. Roamies keeps its own tuned rule.
     static func plausible(_ heard: String) -> Bool {
+        if names.contains(heard) { return true } // one of the name's own spellings is the name
         guard custom != nil, let n = names.first else { return heard.hasPrefix("r") && heard.contains("m") && heard.count >= 5 }
         return heard.first == n.first && heard.count >= n.count - 1
     }
@@ -527,12 +547,20 @@ enum WakeWord {
     static func scan(_ text: String) -> (rest: String?, distance: Int?, miss: String?) {
         let words = tokens(text)
         var closest: Int?, late = false
-        for (i, w) in words.enumerated() where greetings.contains(w.word) && i + 1 < words.count {
+        for (i, w) in words.enumerated() {
             let before = text[(i == 0 ? text.startIndex : words[i - 1].range.upperBound) ..< w.range.lowerBound]
             // Up to two stray words may come first ("um", "okay", a cough heard as "the"); live text rarely has a full stop.
-            let atStart = i <= 2 || before.contains(where: { ".?!".contains($0) })
-            // Only spaces or a comma between greeting and name ("Hey, Roamies").
-            guard text[w.range.upperBound ..< words[i + 1].range.lowerBound].allSatisfy({ $0 == " " || $0 == "," }) else { continue }
+            let atStart = i <= 2 || before.contains(where: { ".?!。".contains($0) })
+            // A Japanese transcript writes the phrase as one word ("ヘイヌー", "ねえヌー"): no spaces to split on.
+            for g in ["ヘイ", "ねえ"] where w.word.hasPrefix(g) {
+                guard names.contains(String(w.word.dropFirst(g.count))) else { continue }
+                guard atStart else { late = true; continue }
+                let rest = text[w.range.upperBound...].drop(while: { !$0.isLetter && !$0.isNumber })
+                return (String(rest).trimmingCharacters(in: .whitespacesAndNewlines), 0, nil)
+            }
+            guard greetings.contains(w.word), i + 1 < words.count else { continue }
+            // Only spaces or a comma between greeting and name ("Hey, Roamies"; "ヘイ、ヌー").
+            guard text[w.range.upperBound ..< words[i + 1].range.lowerBound].allSatisfy({ $0 == " " || $0 == "," || $0 == "、" || $0 == "，" }) else { continue }
             var candidates = [(words[i + 1].word, words[i + 1].range.upperBound, allowedEdits)]
             // Split in two ("Roam ies"): joined, it must be a closer match.
             if i + 2 < words.count { candidates.append((words[i + 1].word + words[i + 2].word, words[i + 2].range.upperBound, allowedEdits - 1)) }
@@ -1345,6 +1373,26 @@ if args.contains("--test-wake") {
     named(true, "Nova")
     check("Hey Nova, play music", "play music")
     check("Hey Nora", nil) // a short name must be heard exactly
+    // Nou: three letters, but its recogniser spellings are the name (ヌー sounds like the English "new").
+    named(true, "Nou")
+    check("Hey Nou", "")
+    check("Hey new, what time is it?", "what time is it?")
+    check("hey new open Mail", "open Mail")
+    check("Hey noo, play some music", "play some music")
+    check("Hey nu", "")
+    check("ヘイ ヌー", "")
+    check("ヘイ、ヌー、おはよう", "おはよう")
+    check("ねえ ヌー、音楽をかけて", "音楽をかけて")
+    check("ヘイヌー", "") // a Japanese transcript writes it as one word
+    check("ねえヌー、聞いて", "聞いて")
+    check("ヘイ ニュー", "")
+    check("I bought a new phone", nil) // "new" in a sentence, no greeting: never a wake
+    check("This new one is better", nil)
+    check("New York is big", nil)
+    check("Hey news", nil) // a longer word that starts like a spelling isn't one
+    check("Hey Noah", nil)
+    check("Nou is great", nil) // the name alone, no greeting
+    check("Hey Roamies", nil)
     named(true, "")
     check("Hey Roamies, open Mail", "open Mail")
     check("Hey Jarvis", nil)

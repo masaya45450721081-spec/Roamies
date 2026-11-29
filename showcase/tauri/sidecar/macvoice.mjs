@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { speechLang } from './lang.mjs';
+import { stripDirections } from './speech.mjs';
 
 export const MAC_RATE = 24000;
 // The picks the panel offers, per language. English is British first (Yasuhara's choice for the main
@@ -114,7 +115,9 @@ export function renderSay({ text, voice = null, exec = execFile, dir = os.tmpdir
 }
 
 // Voice cues ([warm], [laughing]) would be read out by `say`: they're taken out, as for VoiceStudio.
-export const plain = (text) => String(text ?? '').replace(/\[[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim();
+// Bracketed delivery directions in （）or () — （優しく）, (gently) — go too (speech.mjs stripDirections):
+// `say` would read those aloud word for word.
+export const plain = (text) => stripDirections(String(text ?? '')).replace(/\[[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim();
 
 /**
  * One reply's voice, the same shape as StudioVoice: say() as many times as needed, then end(); abort()

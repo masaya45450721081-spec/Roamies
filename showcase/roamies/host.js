@@ -476,14 +476,15 @@
       }
       listen = a.listen({ placeholder: m.mode === 'handsfree' ? 'Listening… tap again to send' : 'Listening…' });
     // In a live conversation (Roamie.live) what they say isn't written out: it's a conversation, not dictation.
-    } else if (m.type === 'partial') { if (!Roamie.live) { listen?.set(m.text); if (notchOn()) N().heard(m.text); } }
+    // With captions on (Roamie.liveCaptions) it is written out after all, so they can read along while talking.
+    } else if (m.type === 'partial') { if (!Roamie.live || Roamie.liveCaptions) { listen?.set(m.text); if (notchOn()) N().heard(m.text); } }
     else if (m.type === 'level') { listen?.level(m.v); if (notchOn()) N().level(m.v); }
     else if (m.type === 'state' && m.state === 'processing') listen?.processing();
     else if (m.type === 'final') {
       heardText = true;
-      if (notchOn()) { if (!Roamie.live) N().heard(m.text); N().think(); }
+      if (notchOn()) { if (!Roamie.live || Roamie.liveCaptions) N().heard(m.text); N().think(); }
       // Keep what was heard on screen until the agent starts thinking.
-      if (listen) { (Roamie.live ? listen : listen.set(m.text)).processing(); heard = listen; listen = null; }
+      if (listen) { (Roamie.live && !Roamie.liveCaptions ? listen : listen.set(m.text)).processing(); heard = listen; listen = null; }
       Roamie.sfx?.play('heard');
     } else if (m.type === 'state' && m.state === 'idle') {
       // Nothing was heard (or it was cancelled): no answer is coming for that talk.
@@ -607,9 +608,11 @@
     else if (m.kind === 'agent') onAgent(m.e);
     else if (m.kind === 'voice') onVoice(m);
     else if (m.kind === 'list') Roamie.ink?.reminders(m);
-    // A live conversation started or ended (sidecar live.mjs): replies are heard, not captioned (agent.js), meanwhile.
-    // liveSpoken: replies are said out loud, so their bubbles can go (with replies as text only, they stay).
-    else if (m.kind === 'live') { Roamie.live = !!m.on; Roamie.liveSpoken = !!m.on && !!m.spoken; Roamie.sfx?.play(m.on ? 'listen' : 'tick'); }
+    // A live conversation started or ended (sidecar live.mjs): with captions off, replies are heard, not
+    // captioned (agent.js); with captions on, their bubbles show as they're spoken.
+    // liveSpoken: replies are said out loud and captions are off, so their bubbles can go (with replies as
+    // text only, or captions on, they stay).
+    else if (m.kind === 'live') { Roamie.live = !!m.on; Roamie.liveCaptions = !!m.on && !!m.captions; Roamie.liveSpoken = !!m.on && !!m.spoken && !Roamie.liveCaptions; Roamie.sfx?.play(m.on ? 'listen' : 'tick'); }
     else if (m.kind === 'front_window') Roamie.sidebar?.front(m);
   };
 

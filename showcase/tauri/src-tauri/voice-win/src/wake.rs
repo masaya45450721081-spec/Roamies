@@ -1,10 +1,18 @@
 // The wake phrase, "Hey Roamies": a port of WakeWord in voice/main.swift (keep the two in step). A greeting, then the
 // name, at the start of something said (the text's start or after a sentence end). Near-misses the recogniser writes
 // count too ("Romies", "Roamie's", "Roomies"). The name can be the user's own ("Hey Jarvis"); the greeting stays, so
-// the name alone in a sentence never wakes it.
+// the name alone in a sentence never wakes it. A name with known recogniser spellings ("Nou", pronounced like the
+// English "new") counts those spellings as the name itself.
 
-const GREETINGS: [&str; 5] = ["hey", "hi", "hay", "heya", "hiya"];
+const GREETINGS: [&str; 7] = ["hey", "hi", "hay", "heya", "hiya", "ヘイ", "ねえ"];
 const DEFAULT_NAMES: [&str; 2] = ["roamies", "roamie"];
+/// How the recogniser writes a name it hears: "Nou" comes back "new" (or "noo" / "nu"), and a Japanese
+/// transcript writes ヌー (ニュー for the "new" reading). Mirrors WAKE_ALIASES in the sidecar's wakename.mjs.
+const ALIASES: &[(&str, &[&str])] = &[("nou", &["new", "noo", "nu", "ヌー", "ニュー"])];
+
+fn aliases_for(name: &str) -> Option<&'static [&'static str]> {
+    ALIASES.iter().find(|(k, _)| *k == name).map(|(_, v)| *v)
+}
 
 pub struct WakeWord {
     names: Vec<String>,
@@ -37,10 +45,17 @@ impl WakeWord {
 
     /// Sets the name after the greeting; None, "" or Roamies goes back to Roamies. Letters only, 4 to 20 of them (the
     /// rule in sidecar/wakename.mjs); anything else is refused (returns false) and the name stays as it was.
+    /// A name with known recogniser spellings ("Nou") is taken at three letters: only its spellings wake it.
     pub fn set_name(&mut self, raw: Option<&str>) -> bool {
         let w: String = raw.unwrap_or("").to_lowercase().chars().filter(|c| c.is_alphabetic()).collect();
         if w.is_empty() || DEFAULT_NAMES.contains(&w.as_str()) {
             *self = WakeWord::default();
+            return true;
+        }
+        if let Some(spellings) = aliases_for(&w) {
+            let mut cs = w.chars();
+            self.custom = cs.next().map(|f| f.to_uppercase().chain(cs).collect());
+            self.names = std::iter::once(w).chain(spellings.iter().map(|s| s.to_string())).collect();
             return true;
         }
         let n = w.chars().count();
@@ -55,6 +70,9 @@ impl WakeWord {
 
     /// Whether a heard word (within the allowed edits) is shaped like the name. Roamies keeps its own tuned rule.
     fn plausible(&self, heard: &str) -> bool {
+        if self.names.iter().any(|n| n == heard) {
+            return true; // one of the name's own spellings is the name
+        }
         match (&self.custom, self.names.first()) {
             (Some(_), Some(n)) => heard.chars().next() == n.chars().next() && heard.chars().count() + 1 >= n.chars().count(),
             _ => heard.starts_with('r') && heard.contains('m') && heard.chars().count() >= 5,
@@ -86,16 +104,28 @@ impl WakeWord {
     pub fn scan(&self, text: &str) -> Scan {
         let words = tokens(text);
         let mut closest: Option<usize> = None;
-        for i in 0..words.len().saturating_sub(1) {
+        for i in 0..words.len() {
             let w = &words[i];
+            let before = &text[if i == 0 { 0 } else { words[i - 1].end }..w.start];
+            // Up to two stray words may come first ("um", "okay", a cough heard as "the"); live text rarely has a full stop.
+            let at_start = i <= 2 || before.contains(['.', '?', '!', '。']);
+            // A Japanese transcript writes the phrase as one word ("ヘイヌー", "ねえヌー"): no spaces to split on.
+            for g in ["ヘイ", "ねえ"] {
+                if let Some(tail) = w.word.strip_prefix(g) {
+                    if at_start && self.names.iter().any(|n| n.as_str() == tail) {
+                        let rest = text[w.end..].trim_start_matches(|c: char| !c.is_alphanumeric());
+                        return Scan { rest: Some(rest.trim().to_string()), distance: Some(0) };
+                    }
+                }
+            }
             if !GREETINGS.contains(&w.word.as_str()) {
                 continue;
             }
-            let before = &text[if i == 0 { 0 } else { words[i - 1].end }..w.start];
-            // Up to two stray words may come first ("um", "okay", a cough heard as "the"); live text rarely has a full stop.
-            let at_start = i <= 2 || before.contains(['.', '?', '!']);
-            // Only spaces or a comma between greeting and name ("Hey, Roamies").
-            if !text[w.end..words[i + 1].start].chars().all(|c| c == ' ' || c == ',') {
+            if i + 1 >= words.len() {
+                break;
+            }
+            // Only spaces or a comma between greeting and name ("Hey, Roamies"; "ヘイ、ヌー").
+            if !text[w.end..words[i + 1].start].chars().all(|c| c == ' ' || c == ',' || c == '、' || c == '，') {
                 continue;
             }
             let mut candidates = vec![(words[i + 1].word.clone(), words[i + 1].end, self.allowed_edits())];
@@ -263,5 +293,35 @@ mod tests {
         check(&w, "Hey Roamies, open Mail", Some("open Mail"));
         check(&w, "Hey Jarvis", None);
         assert!(w.set_name(None));
+    }
+
+    #[test]
+    fn nou_and_its_spellings() {
+        let mut w = WakeWord::default();
+        // Three letters, but its recogniser spellings are known, so it's taken (ヌー sounds like "new").
+        assert!(w.set_name(Some("Nou")));
+        assert_eq!(w.custom(), Some("Nou"));
+        for (text, want) in [
+            ("Hey Nou", Some("")),
+            ("Hey new, what time is it?", Some("what time is it?")),
+            ("hey new open Mail", Some("open Mail")),
+            ("Hey noo, play some music", Some("play some music")),
+            ("Hey nu", Some("")),
+            ("ヘイ ヌー", Some("")),
+            ("ヘイ、ヌー、おはよう", Some("おはよう")),
+            ("ねえ ヌー、音楽をかけて", Some("音楽をかけて")),
+            ("ヘイヌー", Some("")), // a Japanese transcript writes it as one word
+            ("ねえヌー、聞いて", Some("聞いて")),
+            ("ヘイ ニュー", Some("")),
+            ("I bought a new phone", None), // "new" in a sentence, no greeting: never a wake
+            ("This new one is better", None),
+            ("New York is big", None),
+            ("Hey news", None), // a longer word that starts like a spelling isn't one
+            ("Hey Noah", None),
+            ("Nou is great", None), // the name alone, no greeting
+            ("Hey Roamies", None),
+        ] {
+            check(&w, text, want);
+        }
     }
 }

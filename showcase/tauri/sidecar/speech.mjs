@@ -75,10 +75,54 @@ const IS_CUE = new RegExp(`^\\[(?:${CUE_BODY})\\]$`, 'i');
 // "[landlord name]") stay text.
 const LOOSE = /^\[[a-z]+(?:[ ,-]+[a-z]+){0,3}\]$/;
 const SENTENCE_START = /(?:^|[.!?…]["'”’)]*)\s*$/;
+// Delivery directions the model writes as stage directions — Japanese （優しく）, [優しく], English
+// (gently), [whispering] — say how a line is said, never words of it: they're not spoken and not shown.
+// (The [...] cues on the list above are the voice's own and are handled as cues; this is every other
+// bracketed direction.) Only a bracket whose WHOLE content is directions goes: a bracket with real
+// content in it — （明日の15時）, (see the map), [landlord name] — is text and stays.
+const DIRECTION_JA = ['優しく', '優しい声で', '明るく', '明るい声で', '元気に', '静かに', '穏やかに', '柔らかく',
+  '悲しく', '嬉しそうに', '楽しそうに', '驚いて', '怒って', '笑って', '笑いながら', '笑いをこらえて', '微笑んで',
+  '囁いて', '囁くように', '囁きながら', '小声で', '大声で', '低い声で', '高い声で', '震える声で', 'ゆっくりと', 'ゆっくり',
+  '早口で', 'はっきりと', 'はっきり', 'そっと', 'ため息をついて', 'ため息', '泣きながら', '真剣に', '丁寧に',
+  '感情を込めて', '抑揚をつけて', '眠そうに', '不安そうに', '恥ずかしそうに', '自信を持って', '興奮して', '落ち着いて'];
+const DIRECTION_EN = ['gently', 'softly', 'warmly', 'brightly', 'cheerfully', 'quietly', 'sadly', 'happily',
+  'excitedly', 'calmly', 'slowly', 'whispering', 'whispered', 'smiling', 'laughing', 'chuckling', 'sighing',
+  'in a gentle voice', 'in a soft voice', 'in a whisper', 'with a smile', 'with a laugh', 'with a sigh'];
+const dirAlt = (list) => list.slice().sort((a, b) => b.length - a.length).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+const DIR_JA = `(?:${dirAlt(DIRECTION_JA)})`, DIR_EN = `(?:${dirAlt(DIRECTION_EN)})`, DIR_ANY = `(?:${DIR_JA}|${DIR_EN})`;
+// In [...] the English words that are also the voice's own cues ([laughing], [whispering]…) are cues, not
+// directions, and stay for the voice to perform; the rest of the list in brackets is a direction.
+const DIR_EN_BRACKET = `(?:${dirAlt(DIRECTION_EN.filter((w) => ![...VOICE_CUES.tones, ...VOICE_CUES.sounds, ...VOICE_CUES.effects].includes(w)))})`;
+const DIR_ANY_BRACKET = `(?:${DIR_JA}|${DIR_EN_BRACKET})`;
+// One direction, then more of them, joined by a comma, a 、or nothing at all ("優しく微笑んで").
+const dirSeq = (inner) => `(?:${inner})(?:[\\s、・,，]*(?:${inner}))*`;
+const PAREN_DIRECTION = new RegExp(`(?:（\\s*${dirSeq(DIR_ANY)}\\s*[、，]?\\s*）|\\(\\s*${dirSeq(DIR_ANY)}\\s*,?\\s*\\))`, 'gi');
+const BRACKET_DIRECTION = new RegExp(`\\[\\s*${dirSeq(DIR_ANY_BRACKET)}\\s*[、,]?\\s*\\]`, 'gi');
+const BRACKET_JA_DIRECTION = new RegExp(`\\[\\s*${dirSeq(DIR_JA)}\\s*[、]?\\s*\\]`, 'gi');
+const PAREN_DIRECTION_ONE = new RegExp(`^(?:（\\s*${dirSeq(DIR_ANY)}\\s*[、，]?\\s*）|\\(\\s*${dirSeq(DIR_ANY)}\\s*,?\\s*\\))$`, 'i');
+const BRACKET_DIRECTION_ONE = new RegExp(`^\\[\\s*${dirSeq(DIR_ANY_BRACKET)}\\s*[、,]?\\s*\\]$`, 'i');
+/** Whether a whole bracket group — （…）, (…) or […] — is only a delivery direction. */
+export const isDirection = (group) => PAREN_DIRECTION_ONE.test(group) || BRACKET_DIRECTION_ONE.test(group);
+const stripWith = (text, res) => {
+  const s = String(text ?? '');
+  let out = s;
+  for (const re of res) out = out.replace(re, '');
+  out = out.replace(/[ \t]{2,}/g, ' ');
+  // A direction at the very start leaves the space that followed it behind ("[優しく] おはよう"): that goes too.
+  const lead = /^\s*(（[^）]*）|\[[^\]]*\]|\([^)]*\))/.exec(s);
+  if (lead && isDirection(lead[1])) out = out.replace(/^\s+/, '');
+  return out;
+};
+/** Text with every bracketed delivery direction taken out (all bracket forms). For what's shown and said. */
+export const stripDirections = (text) => stripWith(text, [PAREN_DIRECTION, BRACKET_DIRECTION]);
+/** Like stripDirections, but the [...] English cues stay: Gemini and Qwen turn those into a style
+ *  instruction rather than reading them. The （）directions and [Japanese] ones would be read aloud, so go. */
+export const stripParenDirections = (text) => stripWith(text, [PAREN_DIRECTION, BRACKET_JA_DIRECTION]);
+
 // The body's emote tags set the tone of what follows when the model gave none.
 export const EMOTE_TONE = { hype: '[excited]', upset: '[frustrated]', motivate: '[encouraging]', wave: '[warm]', remind: '[serious]' };
 
-/** Streaming: drops voice cues from text that's shown, even when a cue is split across chunks. */
+/** Streaming: drops voice cues and bracketed delivery directions from text that's shown, even when one is split across chunks. */
 export class CueFilter {
   constructor() { this.held = ''; this.trim = true; this.space = true; this.before = ''; } // before: the end of what's been shown // space: what's been shown so far ends in a space (or is nothing) // trim: drop the spaces a removed cue leaves behind
   push(text) {
@@ -86,20 +130,25 @@ export class CueFilter {
     this.held = '';
     if (this.trim) { s = s.replace(/^[ \t]+/, ''); if (!s) return ''; this.trim = false; }
     for (;;) {
-      const i = s.indexOf('[');
+      // The first bracket of any kind: [cue], （direction）, (direction).
+      let i = -1;
+      for (const at of [s.indexOf('['), s.indexOf('（'), s.indexOf('(')]) if (at >= 0 && (i < 0 || at < i)) i = at;
       if (i < 0) { out += s; return this.shown(out); }
       out += s.slice(0, i);
-      const j = s.indexOf(']', i);
+      const close = s[i] === '[' ? ']' : s[i] === '（' ? '）' : ')';
+      const j = s.indexOf(close, i);
       if (j < 0) {
-        // Could still become a cue: wait for more (up to the longest cue's length).
+        // Could still become a cue or a direction: wait for more (up to the longest one's length).
         if (s.length - i <= 40) { this.held = s.slice(i); return this.shown(out); }
         out += s[i]; s = s.slice(i + 1); continue;
       }
       const tag = s.slice(i, j + 1);
-      const loose = !IS_CUE.test(tag) && LOOSE.test(tag) && SENTENCE_START.test(this.before + out);
+      const loose = s[i] === '[' && !IS_CUE.test(tag) && LOOSE.test(tag) && SENTENCE_START.test(this.before + out);
       // A link's "[name](url)" is never a cue: wait to see what follows the "]".
       if (loose && j + 1 === s.length) { this.held = s.slice(i); return this.shown(out); }
-      if (IS_CUE.test(tag) || (loose && s[j + 1] !== '(')) {
+      // A （）or () bracket goes only when it's a direction (isDirection); any other bracketed text stays.
+      const drop = s[i] === '[' ? (IS_CUE.test(tag) || isDirection(tag) || (loose && s[j + 1] !== '(')) : isDirection(tag);
+      if (drop) {
         s = s.slice(j + 1);
         // "a. [cue] b" → "a. b": the space before the cue stays, the one after goes (now or in the next chunk).
         if (/\s$/.test(out) || (!out && this.space)) { s = s.replace(/^[ \t]+/, ''); if (!s) this.trim = true; }
@@ -129,7 +178,7 @@ function mathWords(s) {
 }
 
 export function speakable(text) {
-  let s = String(text ?? '');
+  let s = stripDirections(String(text ?? '')); // （優しく）and friends are never said, whatever voice says them
   s = s.replace(/\[([^\]]*)\]\((?:https?:|mailto:)[^)]*\)/g, '$1') // [name](url) → name
     .replace(/<?\b(?:https?:\/\/|www\.)\S+/gi, (u) => u.match(/[.,!?;:)>]*$/)[0].replace(/>/g, '')) // bare URLs (keep the full stop)
     .replace(/`([^`]*)`/g, (_, c) => (c.length > 24 || /[/\\{}();=<>]|^\S+\.[a-z0-9]{1,5}$/i.test(c) ? '' : c)) // code: short words only
