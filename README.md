@@ -50,6 +50,8 @@ voice, keeps track of what you said you'd do and nudges you when it's due.
 | Sarah            | A pixel woman                                           |
 | Adrian           | A pixel man                                             |
 | Rita X           | A pixel secretary in cat-eye glasses                    |
+| Capri            | A glitchy neon hologram girl with pink twin-tails       |
+| Nou              | A soft glowing orb of light ringed by slow circles of light |
 
 <sub>Each one has its own name, voice and animations, in three sizes: Default, Small, or Cursor, a pixel pointer that rides along with your mouse.</sub>
 

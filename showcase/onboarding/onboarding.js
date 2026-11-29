@@ -496,6 +496,7 @@
   const TTS = {
     fish: { name: 'Fish Audio', link: FISH_URL, get: 'Get a free key (affiliate link)', note: 'Spoken replies are billed to your own Fish Audio account.', send: 'ob_fishkey' },
     gemini: { name: 'Gemini', link: 'https://aistudio.google.com/apikey', get: 'Get a free key', note: 'Spoken replies are billed to your own Google AI Studio account.', send: 'ob_geminikey' },
+    qwen: { name: 'Qwen', link: 'https://modelstudio.console.alibabacloud.com', get: 'Get a key', note: 'Spoken replies are billed to your own Alibaba Cloud account.', send: 'ob_qwenkey' },
     voicestudio: { name: 'VoiceStudio', local: true },
   };
   // A row on this step coming or going: grows into its room and fades in, or the reverse, rather than popping.
@@ -546,13 +547,14 @@
       showRow($('studio-row'), mode === 'voice' && !!t.local);
       $('studio-status').textContent = !vs || vs.checking ? 'Checking VoiceStudio…' : vs.ok ? `VoiceStudio is ready${vs.engine ? ` · ${vs.engine}` : ''}` : vs.message || "VoiceStudio isn't available.";
       $('studio-status').className = vs && !vs.checking && !vs.ok ? 'bad' : '';
-      // The voices, once it can speak: Gemini's ("Kore · Firm"), or the ones saved in VoiceStudio.
+      // The voices, once it can speak: Gemini's or Qwen's ("Kore · Firm"), or the ones saved in VoiceStudio.
       showRow($('gvoice-row'), mode === 'voice' && t !== TTS.fish && saved);
       const voices = t.local ? [{ id: 'default', label: 'Engine default' }, ...(vs?.voices ?? []).map((v) => ({ id: v.id, label: v.name }))]
+        : replies.tts() === 'qwen' ? (state?.qwenVoices ?? []).map((v) => ({ id: v.id, label: `${v.id} · ${v.style}` }))
         : (state?.geminiVoices ?? []).map((v) => ({ id: v.id, label: `${v.id} · ${v.style}` }));
       const list = JSON.stringify(voices);
       if ($('gvoice').dataset.list !== list) { $('gvoice').dataset.list = list; $('gvoice').replaceChildren(...voices.map((v) => el('option', { value: v.id, textContent: v.label }))); }
-      const picked = t.local ? vs?.voice ?? 'default' : state?.geminiVoice;
+      const picked = t.local ? vs?.voice ?? 'default' : replies.tts() === 'qwen' ? state?.qwenVoice : state?.geminiVoice;
       if (picked) $('gvoice').value = picked;
       $('fish-link').textContent = t.get ?? '';
       $('fish-note').textContent = t.note ?? '';
@@ -618,6 +620,7 @@
   $('gvoice').addEventListener('change', () => {
     const v = $('gvoice').value;
     if (TTS[replies.tts()].local) { if (state.studio) state.studio.voice = v === 'default' ? null : v; send({ type: 'ob_studiovoice', voice: v }); }
+    else if (replies.tts() === 'qwen') { state.qwenVoice = v; send({ type: 'ob_qwenvoice', voice: v }); }
     else { state.geminiVoice = v; send({ type: 'ob_geminivoice', voice: v }); }
   });
   $('find-show').addEventListener('click', () => { invoke('open_settings', { pane: 'taskbar' }); quip('Switch me on under Other system tray icons', 4); });
@@ -1162,8 +1165,8 @@
   // ---------------------------------------------------------------- flow
   // ---------------------------------------------------------------- step 0: look and size
   // Picked here, previewed on the guide right away, saved by the app (Settings has the same choices).
-  const LOOKS = [['classic', 'Roamie'], ['jarvis', 'JARVIS'], ['glayos', 'GlayOS'], ['ultren', 'Ultren'], ['anime', 'Anime Girl'], ['sarah', 'Sarah'], ['adrian', 'Adrian'], ['rita', 'Rita X']], SIZES = [['default', 'Default'], ['small', 'Small'], ['cursor', 'Cursor']];
-  const LOOK_QUIPS = { classic: 'Classic me!', jarvis: 'At your service.', glayos: 'Oh, good. A new test subject.', ultren: 'No strings. Shall we begin?', anime: 'Yay, hi hi!', sarah: 'Hey, nice to meet you!', adrian: 'Alright, let\'s do this.', rita: 'Shall we get to work?' }, SIZE_QUIPS = { default: 'Full size!', small: 'Fun size!', cursor: 'Tiny pointer me!' };
+  const LOOKS = [['classic', 'Roamie'], ['jarvis', 'JARVIS'], ['glayos', 'GlayOS'], ['ultren', 'Ultren'], ['anime', 'Anime Girl'], ['sarah', 'Sarah'], ['adrian', 'Adrian'], ['rita', 'Rita X'], ['capri', 'Capri'], ['nou', 'Nou']], SIZES = [['default', 'Default'], ['small', 'Small'], ['cursor', 'Cursor']];
+  const LOOK_QUIPS = { classic: 'Classic me!', jarvis: 'At your service.', glayos: 'Oh, good. A new test subject.', ultren: 'No strings. Shall we begin?', anime: 'Yay, hi hi!', sarah: 'Hey, nice to meet you!', adrian: 'Alright, let\'s do this.', rita: 'Shall we get to work?', capri: 'Hi hi! Only you can see me.', nou: 'Welcome home. Everything is in order.' }, SIZE_QUIPS = { default: 'Full size!', small: 'Fun size!', cursor: 'Tiny pointer me!' };
   const look = {
     radios(id, list, value, pickIt) {
       $(id).replaceChildren(...list.map(([v, label]) => {

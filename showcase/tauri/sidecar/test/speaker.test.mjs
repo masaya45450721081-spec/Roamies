@@ -305,7 +305,12 @@ console.log('speaker beat variety: passed');
 { // Every look's voice has every beat recorded, in both paid models (re-run beats/make.mjs after changing BEATS).
   const side = readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
   const { DEFAULT_VOICE } = await import('../fish.mjs');
-  const voices = [DEFAULT_VOICE, ...[...side.matchAll(/\['\w+', '[^']+', '([0-9a-f]{32})'\]/g)].map((m) => m[1])];
+  // Capri's and Nou's Fish voices are still the placeholder IDs from sidekick.mjs: their beats are recorded
+  // with beats/make.mjs once a real voice is picked for each at setup. Until then the speaker makes their
+  // beats live, like any voice without a bundled set (covered above), so they are exempt here rather than
+  // shipped someone else's recordings.
+  const PLACEHOLDER_VOICES = new Set(['f412ca6078834071889c5de572776952', 'be00902a450e0b8181ae1de1e83f19a7']);
+  const voices = [DEFAULT_VOICE, ...[...side.matchAll(/\['\w+', '[^']+', '([0-9a-f]{32})'\]/g)].map((m) => m[1])].filter((v) => !PLACEHOLDER_VOICES.has(v));
   const get = bundledBeats();
   for (const v of voices) for (const m of FISH_MODELS) {
     const set = get(v, m);

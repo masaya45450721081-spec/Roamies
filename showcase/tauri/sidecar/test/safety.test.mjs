@@ -120,6 +120,11 @@ assert.equal(failures.length, 0, `\n${failures.join('\n')}`);
 for (const y of ['y', 'yes', 'Yes please', 'yeah', 'ok', 'go ahead', 'do it']) assert.ok(isYes(y), `"${y}" is a yes`);
 for (const n of ['no', 'nope', '', 'wait', 'why', 'cancel', 'nah', null]) assert.ok(!isYes(n), `"${n}" is not a yes`);
 
+// The Japanese approval-B phrases: the whole reply must be the phrase itself, so a casual yes (はい, うん,
+// いいよ) never counts, and neither does a question, a negative or a request that contains the word.
+for (const y of ['承認して', '承認します', '承認する', '承認', '承認して。', '承認します！', ' 承認して ']) assert.ok(isYes(y), `"${y}" is a yes`);
+for (const n of ['はい', 'うん', 'いいよ', 'お願いします', '承認しない', '承認した', '承認しますか', '承認してください', '承認してほしい', '承認してから話そう', 'キャンセル']) assert.ok(!isYes(n), `"${n}" is not a yes`);
+
 assert.deepEqual(splitCommand('a | b && c; d').map((p) => [p.text, !!p.pipeIn]), [['a', false], ['b', true], ['c', false], ['d', false]]);
 assert.deepEqual(splitCommand('echo "a | b"').map((p) => p.text), ['echo "a | b"'], 'quoted pipes are text');
 assert.equal(splitCommand('echo "open'), null, 'unbalanced quotes');

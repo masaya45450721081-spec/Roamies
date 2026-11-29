@@ -505,12 +505,17 @@
     jst.brow = st.mode === 'think' || st.mode === 'tool' ? 'raised' : null;
     const k = { put, L, th: () => 0 };
     const person = R.people?.[st.look];
-    // The lens shows whoever was picked: JARVIS's globe, a person (head and shoulders), or the Roamie's blob.
+    // The lens shows whoever was picked: an orb (JARVIS's globe, Nou's ringed globe), a person (head and
+    // shoulders), or the Roamie's blob.
     if (person) person.body(k, CELLS / 2 - 0.5, CELLS / 2 + 3, 10, jst);
-    else if (st.look === 'jarvis' || !st.look || !R.jarvis) R.jarvis?.body(k, CELLS / 2 - 0.5, CELLS / 2 - 0.5, 10.5, jst);
+    else if (st.look === 'nou' && R.nou) R.nou.body(k, CELLS / 2 - 0.5, CELLS / 2 - 0.5, 10.5, jst);
+    else if (st.look === 'jarvis' || st.look === 'nou' || !st.look || !R.jarvis) R.jarvis?.body(k, CELLS / 2 - 0.5, CELLS / 2 - 0.5, 10.5, jst);
     else blob(put, jst);
+    // A look with its own palette (Roamie.lookPals) shows in its own colours here too; the rest use PAL.
+    const lp = R.lookPals?.[st.look];
+    const pal = lp ? [null, ...lp.slice(1).map((c) => `rgb(${c.join(',')})`)] : PAL;
     for (const [k, l] of buf) {
-      gctx.fillStyle = PAL[clamp(l, 1, L)];
+      gctx.fillStyle = pal[clamp(l, 1, L)];
       gctx.fillRect((k % CELLS) * px, Math.floor(k / CELLS) * px, px, px);
     }
   };
@@ -806,7 +811,7 @@
     get style() { return drop() ? 'drop' : 'spread'; },
     // The name on the capsule: the look's own (JARVIS, Roamie, …).
     set name(v) { $('.nc-mark').textContent = String(v || 'JARVIS'); if (st.open) apply(shape); },
-    // The look in the lens: 'jarvis', a person ('anime', 'sarah', 'adrian', 'rita', 'ultren', 'glayos'), or 'classic' (the Roamie blob).
+    // The look in the lens: an orb ('jarvis', 'nou'), a person ('anime', 'sarah', 'adrian', 'rita', 'ultren', 'glayos', 'capri'), or 'classic' (the Roamie blob).
     set look(v) { st.look = String(v || 'jarvis'); jst.swing = null; },
     set style(v) {
       const d = v === 'drop';
