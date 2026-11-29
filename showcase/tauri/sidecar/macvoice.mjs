@@ -3,10 +3,15 @@
 // One `say` can't do two languages: each built-in voice speaks one. So the voice is picked per sentence by
 // its language (lang.mjs): Japanese in a Japanese voice, English in an English one — the same person as
 // far as the picks allow (female in both, by default).
-// - `say` renders a sentence to a file of raw 16-bit PCM at 24 kHz (--data-format=LEI16@24000), which is
-//   read back and handed on in pieces, so the overlay plays it exactly like a streamed service's audio.
+// - `say` renders a sentence to a WAVE file of 16-bit PCM at 24 kHz (--file-format=WAVE,
+//   --data-format=LEI16@24000); the PCM is lifted out of the RIFF container (extractWavPcm) and handed
+//   on in pieces, so the overlay plays it exactly like a streamed service's audio. `say` will not
+//   write a file whose format it cannot infer: an early version rendered to a ".raw" temp file and
+//   every render failed with "Opening output file failed: fmt?" (field-verified on Yasuhara's Mac,
+//   2026-11-29), while the WAVE shape was confirmed there the same day — RIFF header, mono PCM at
+//   24000 Hz, byte rate 48000.
 // - The command layer is kept to two small functions (listVoices, renderSay), both replaceable, so the
-//   rest is testable off a Mac. Nothing here has run on a real Mac yet: see the build report.
+//   rest is testable off a Mac.
 // Voice names are never taken from the reply text: a sentence's language only ever chooses between the
 // fixed picks below, and a pick is used only when `say -v ?` says the voice is really installed.
 import { execFile } from 'node:child_process';
@@ -70,18 +75,37 @@ export function runSay(args, { exec = execFile } = {}) {
 }
 
 /**
+ * The PCM payload of a WAVE file: checks the RIFF/WAVE magic, walks the subchunks (an odd-sized
+ * chunk is followed by one padding byte) and returns the `data` chunk's bytes. Anything else throws —
+ * a container must never be handed on as if it were PCM. Pure.
+ */
+export function extractWavPcm(buf) {
+  const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf ?? []);
+  if (b.length < 12 || b.toString('latin1', 0, 4) !== 'RIFF' || b.toString('latin1', 8, 12) !== 'WAVE') {
+    throw new Error('say did not write a WAVE file');
+  }
+  for (let at = 12; at + 8 <= b.length;) {
+    const size = b.readUInt32LE(at + 4);
+    if (b.toString('latin1', at, at + 4) === 'data') return b.subarray(at + 8, at + 8 + size);
+    at += 8 + size + (size % 2);
+  }
+  throw new Error('the WAVE file has no audio data');
+}
+
+/**
  * Renders one sentence to raw PCM with `say`. Returns { promise, kill }: the promise settles with a Buffer
- * of 16-bit mono PCM at MAC_RATE; kill() stops the render. The file is a temp file with no audio extension,
- * so `say` writes the data format as-is rather than wrapping it in a container.
+ * of 16-bit mono PCM at MAC_RATE; kill() stops the render. `say` writes a WAVE file — it refuses a file
+ * whose format it cannot infer from the name (see the header note) — and the PCM is extracted from the
+ * container on read-back.
  */
 export function renderSay({ text, voice = null, exec = execFile, dir = os.tmpdir(), seq = 0 } = {}) {
-  const file = path.join(dir, `roamies-say-${process.pid}-${seq}.raw`);
-  const args = [...(voice ? ['-v', voice] : []), '-o', file, `--data-format=LEI16@${MAC_RATE}`, '--', text];
+  const file = path.join(dir, `roamies-say-${process.pid}-${seq}.wav`);
+  const args = [...(voice ? ['-v', voice] : []), '--file-format=WAVE', '-o', file, `--data-format=LEI16@${MAC_RATE}`, '--', text];
   let child = null;
   const promise = (async () => {
     try {
       await new Promise((resolve, reject) => { child = exec('say', args, (err) => (err ? reject(err) : resolve())); });
-      return await fs.promises.readFile(file);
+      return extractWavPcm(await fs.promises.readFile(file));
     } finally {
       fs.promises.unlink(file).catch(() => {});
     }
