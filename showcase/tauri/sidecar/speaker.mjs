@@ -1,5 +1,6 @@
-// Speaks replies with Fish Audio, Gemini or VoiceStudio (the user's pick) and hands the audio to the overlay
-// ({ kind: 'speech' } messages).
+// Speaks replies with Fish Audio, Gemini, Qwen or VoiceStudio (the user's pick), the Mac's own built-in
+// voice, or Automatic (Qwen until the month's character cap, then the Mac's voice) and hands the audio to
+// the overlay ({ kind: 'speech' } messages).
 // - VoiceStudio is the VoiceStudio app on this computer (voicestudio.mjs): no key, its selected engine, the user's saved
 //   VoiceStudio voice. A reply that fails there is reported and stays text; it never falls back to a paid service.
 //   Beats aren't made in it (each one would hold up the GPU for seconds), so its replies have none.
@@ -19,6 +20,8 @@ import { DEFAULT_VOICE, FISH_MODELS, FREE_MODEL, FishVoice, RATE, fishAccount } 
 import { StudioVoice, studioStatus } from './voicestudio.mjs';
 import { cueFeel } from './speech.mjs';
 import { GEMINI_DEFAULT_VOICE, GEMINI_MODEL, GEMINI_MODELS, GEMINI_PITCH, GEMINI_RATE, GeminiVoice, geminiAccount } from './gemini.mjs';
+import { QWEN_DEFAULT_VOICE, QWEN_MODEL, QWEN_MODELS, QWEN_RATE, QwenVoice, qwenAccount } from './qwen.mjs';
+import { MAC_DEFAULT_PICKS, MacVoice } from './macvoice.mjs';
 
 // The services that can speak. models: priciest first, the pick and the ones after it are tried in turn; pick:
 // the one used until the user picks (else the first); freeModel: the one for an account with no credit; rate:
@@ -27,6 +30,10 @@ import { GEMINI_DEFAULT_VOICE, GEMINI_MODEL, GEMINI_MODELS, GEMINI_PITCH, GEMINI
 export const PROVIDERS = {
   fish: { id: 'fish', name: 'Fish Audio', Voice: FishVoice, account: fishAccount, models: FISH_MODELS, freeModel: FREE_MODEL, rate: RATE, defaultVoice: DEFAULT_VOICE },
   gemini: { id: 'gemini', name: 'Gemini', Voice: GeminiVoice, account: geminiAccount, models: GEMINI_MODELS, pick: GEMINI_MODEL, freeModel: null, rate: GEMINI_RATE, play: Math.round(GEMINI_RATE * GEMINI_PITCH), defaultVoice: GEMINI_DEFAULT_VOICE, warmDelay: 15_000 },
+  // Qwen bills per character and has no credit to run out of, so there's no free tier to fall back to; the
+  // monthly cap (below) is what keeps its cost in check. warmDelay, like Gemini's: the free quota is only
+  // 10,000 characters, so beats aren't made for a voice or model that's just being passed over.
+  qwen: { id: 'qwen', name: 'Qwen', Voice: QwenVoice, account: qwenAccount, models: QWEN_MODELS, pick: QWEN_MODEL, freeModel: null, rate: QWEN_RATE, defaultVoice: QWEN_DEFAULT_VOICE, warmDelay: 15_000 },
 };
 
 // Silence trimmed from both ends (a little kept), so a beat starts the moment it plays.
@@ -84,7 +91,7 @@ export function voiceProblemText(what, name) {
 }
 
 // beatStore: { read(name), write(name, data) }, where beats made here are kept between runs (none: made again each run).
-export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, FishVoiceImpl = FishVoice, account = fishAccount, providers = {}, beatPhrases = BEATS, bundled = bundledBeats(), beatStore = null, LocalVoiceImpl = StudioVoice, localStatus = studioStatus, prewarmMs = PREWARM_MS,
+export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, FishVoiceImpl = FishVoice, account = fishAccount, providers = {}, beatPhrases = BEATS, bundled = bundledBeats(), beatStore = null, LocalVoiceImpl = StudioVoice, localStatus = studioStatus, MacVoiceImpl = MacVoice, qwenBudget = null, onCapFallback = () => {}, prewarmMs = PREWARM_MS,
   keepWarmMs = KEEP_WARM_MS, keepWarmIdleMs = KEEP_WARM_IDLE_MS, studioQuietMs = STUDIO_QUIET_MS, now = () => Date.now(), setTimer = (f, ms) => setTimeout(f, ms), clearTimer = (h) => clearTimeout(h) }) {
   const all = { ...PROVIDERS, fish: { ...PROVIDERS.fish, Voice: FishVoiceImpl, account }, ...providers };
   let P = all.fish; // the service in use
@@ -113,6 +120,7 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
   // credit, or too many requests): the next account check starts it again.
   function warm() {
     if (warming) return warming;
+    if (capHit()) return Promise.resolve(); // at the cap the Mac's voice speaks: no beats are made on Qwen
     const k = key, vo = voice, mo = model, p = P;
     const same = () => key === k && voice === vo && model === mo && P === p;
     const name = `${p.id}.${vo}.${mo}`.replace(/[^\w.-]/g, '_');
@@ -167,6 +175,20 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
 
   // VoiceStudio: on while picked (it needs no key); local is its last check ({ ok, reason, message, engine, voices, … }).
   let localOn = false, localVoice = null, local = null, studioMode = 'short';
+  // The Mac's own voice: on while picked (macos), and the fallback in the qwen and auto modes once the
+  // month's Qwen cap is reached. voiceMode is 'qwen' or 'auto' while a cloud service is picked: 'auto'
+  // differs only in that the Mac's voice speaks even with no Qwen key yet, so it always can speak.
+  let macOn = false, macPicks = { ...MAC_DEFAULT_PICKS }, voiceMode = 'qwen', capChars = 0;
+  // The month's Qwen cap, in characters (0: no cap). The budget itself (qwenbudget.mjs) is the sidekick's:
+  // it counts every character QwenVoice sends, fillers included.
+  const capHit = () => P.id === 'qwen' && capChars > 0 && !!qwenBudget && qwenBudget.over(capChars);
+  // A reply spoken by the Mac's voice because the cap was reached: the switch is said out loud once a
+  // month (the budget remembers), then it's just how replies sound until the month turns.
+  function capFallback() {
+    if (qwenBudget && !qwenBudget.notified()) { qwenBudget.markNotified(); try { onCapFallback(); } catch { /* saying so must never break the reply */ } }
+    log('speech_cap_fallback', { month: qwenBudget?.month?.() });
+    return startMac();
+  }
   let lastReq = -Infinity, lastReply = -Infinity; // VoiceStudio: when its last request went out, and its last real reply
   let warmTimer = null, pinging = null; // the keep-warm schedule (null: off); the throwaway request in flight
   // Is VoiceStudio up, with a usable engine selected? Never throws; the answer is kept for the panel.
@@ -254,6 +276,47 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
     return me;
   }
 
+  // A reply in the Mac's own voice: one `say` render per sentence (macvoice.mjs), played as each is ready.
+  // No beats (they're a cloud voice's, made in its voice) and no keep-warm: it renders almost at once.
+  function startMac() {
+    stopAll();
+    const id = `s${++seq}`, said = [], t0 = Date.now();
+    let heard = false, done = false, v = null;
+    const finish = (whole = false) => {
+      if (done) return;
+      done = true;
+      const chars = whole && heard ? said.join(' ').replace(/\[[^\]]*\]\s*/g, '').length : 0;
+      emit({ kind: 'speech', id, end: true, ...(chars ? { chars } : {}) });
+      if (current === me) current = null;
+    };
+    const me = {
+      id,
+      say(s) { if (done) return; said.push(s); v.say(s); },
+      beat() { return false; },
+      end() { if (!done) v.end(); },
+      abort() { if (done) return; done = true; v?.abort(); if (current === me) current = null; },
+    };
+    v = new MacVoiceImpl({
+      picks: macPicks,
+      onAudio: (pcm, rate) => {
+        if (done) return;
+        if (!heard) { heard = true; log('speech_first_audio', { id, provider: 'macos', ms: Date.now() - t0 }); }
+        emit({ kind: 'speech', id, rate, pcm: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength).toString('base64') });
+      },
+      onEnd: () => finish(true),
+      onError: (err) => {
+        if (done) return;
+        log('speech_error', { id, provider: 'macos', heard: !!err.heard, reason: err.reason, message: err.message });
+        if (!heard) onProblem({ provider: 'macos', reason: err.reason ?? 'error', message: err.message });
+        finish();
+      },
+    });
+    log('speech_start', { id, provider: 'macos', picks: macPicks });
+    v.open?.(); // nothing to open, but the shape matches the other voices
+    current = me;
+    return me;
+  }
+
   // Fish only: open the socket now, while the user is still talking, so the reply's first sentence doesn't wait for
   // the connection (0.4-1.4 s). The socket has placeholder callbacks until start() takes it; one nothing takes is
   // closed after prewarmMs.
@@ -292,7 +355,11 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
   /** A new reply's voice, its socket opening now. say(sentence) as they come, then end(). */
   function start() {
     if (localOn) return startLocal();
-    if (!key) return null;
+    if (macOn) return startMac();
+    // Qwen at its monthly cap: the Mac's voice speaks instead, in both the qwen and auto modes — the cap
+    // must never leave replies silent. In auto with no key yet, the Mac's voice is also what speaks.
+    if (P.id === 'qwen' && capHit()) return capFallback();
+    if (!key) return voiceMode === 'auto' && P.id === 'qwen' ? startMac() : null;
     stopAll();
     backToPick();
     const id = `s${++seq}`, said = [];
@@ -375,7 +442,7 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
   }
 
   return {
-    setKey(k) { if (localOn) return; if ((k || null) !== key) { beats = new Map(); dropPrewarm(); if (!k) stopAll(); } key = k || null; if (key) check(); },
+    setKey(k) { if (localOn || macOn) return; if ((k || null) !== key) { beats = new Map(); dropPrewarm(); if (!k) stopAll(); } key = k || null; if (key) check(); },
     // The user's pick. Beats are remade in it; with no credit it stays on the free tier until there is some.
     setModel(m) {
       if (!P.models.includes(m) || m === P.freeModel || m === pref) return;
@@ -388,33 +455,43 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
     // the key is real, not that the service will speak with it (Gemini refuses some regions; free allowances run out).
     // { ok: true } or { ok: false, status, message }.
     probe(text = 'Hi.') {
-      if (localOn || !key) return Promise.resolve(localOn ? { ok: true } : { ok: false, status: null, message: 'no key' });
+      if (localOn || macOn || capHit()) return Promise.resolve({ ok: true }); // a local voice, or the Mac's at the cap: nothing to prove
+      if (!key) return Promise.resolve({ ok: false, status: null, message: 'no key' });
       return new Promise((done) => {
         const v = new P.Voice({ key, voice, model, onAudio: () => { v.abort(); done({ ok: true }); }, onEnd: () => done({ ok: true }), onError: (e) => done({ ok: false, status: e.status ?? null, message: e.message }) }).open();
         v.say(text); v.end();
       });
     },
     setVoice(v) { if ((v || P.defaultVoice) !== voice) beats = new Map(); voice = v || P.defaultVoice; if (key) warm(); },
-    // Fish Audio, Gemini or VoiceStudio. Starts clean: the key, voice and model are the old service's, so set them again after.
+    // Fish Audio, Gemini, Qwen, VoiceStudio, the Mac's voice, or Automatic ('auto': Qwen with the Mac's
+    // voice behind it). Starts clean: the key, voice and model are the old service's, so set them again after.
     setProvider(id) {
-      const p = all[id];
+      const mode = id === 'auto' ? 'auto' : 'qwen';
+      const p = all[id === 'auto' ? 'qwen' : id];
       dropPrewarm(); // a socket opened for the old service is never used for the new one
       if (id === 'voicestudio') {
         if (localOn) return;
-        if (key) stopAll();
-        localOn = true; key = null; checking = null; warming = null; beats = new Map();
+        if (key || macOn) stopAll();
+        localOn = true; macOn = false; key = null; checking = null; warming = null; beats = new Map();
         checkLocal();
         return;
       }
-      if (!p || (p === P && !localOn)) return;
+      if (id === 'macos') {
+        if (macOn) return;
+        stopWarm();
+        if (key || localOn) stopAll();
+        macOn = true; localOn = false; key = null; checking = null; warming = null; beats = new Map();
+        return;
+      }
+      if (!p || (p === P && voiceMode === mode && !localOn && !macOn)) return;
       stopWarm();
-      if (key || localOn) stopAll(); // nothing can be playing without a key or VoiceStudio (and nothing is sent when the app is just starting)
-      localOn = false; P = p; key = null; checking = null; warming = null; beats = new Map();
+      if (key || localOn || macOn) stopAll(); // nothing can be playing without a key or a local voice (and nothing is sent when the app is just starting)
+      localOn = false; macOn = false; P = p; voiceMode = mode; key = null; checking = null; warming = null; beats = new Map();
       voice = p.defaultVoice; pref = p.pick ?? p.models[0]; model = pref;
     },
-    get provider() { return localOn ? 'voicestudio' : P.id; },
-    // How the reply is cut for the SpeechText: VoiceStudio's first chunk is short and its spoken part is capped; others as before.
-    localOpts() { return localOn ? { early: true, cap: STUDIO_CAPS[studioMode] ?? 0 } : { early: false, cap: 0 }; },
+    get provider() { return macOn ? 'macos' : localOn ? 'voicestudio' : voiceMode === 'auto' && P.id === 'qwen' ? 'auto' : P.id; },
+    // How the reply is cut for the SpeechText: VoiceStudio's first chunk is short and its spoken part is capped; the Mac's voice starts at once too, so its first chunk is early as well; others as before.
+    localOpts() { return localOn ? { early: true, cap: STUDIO_CAPS[studioMode] ?? 0 } : macOn ? { early: true, cap: 0 } : { early: false, cap: 0 }; },
     // How much VoiceStudio speaks of a reply: 'short', 'medium' or 'full' (anything else is ignored).
     setStudioSpeak(m) { if (Object.hasOwn(STUDIO_CAPS, m)) studioMode = m; },
     get studioSpeak() { return studioMode; },
@@ -424,9 +501,16 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
     get localVoice() { return localVoice; },
     get local() { return local; },
     checkLocal,
+    // The Mac's voices, one pick per language ({ ja, en }); a missing one keeps its default.
+    setMacVoices(picks) { macPicks = { ja: picks?.ja || MAC_DEFAULT_PICKS.ja, en: picks?.en || MAC_DEFAULT_PICKS.en }; },
+    get macVoices() { return macPicks; },
+    // Qwen's monthly cap, in characters (0 or unset: no cap). The usage itself is the budget's (qwenbudget.mjs).
+    setQwenCap(n) { capChars = Number.isFinite(n) && n > 0 ? Math.floor(n) : 0; },
+    get qwenCap() { return capChars; },
+    get capHit() { return capHit(); },
     get ready() { return beats.size + beatPhrases.filter((p) => !beats.has(p) && shipped()?.has(p)).length; },
     get model() { return model; },
-    get on() { return localOn || !!key; },
+    get on() { return localOn || macOn || !!key || (voiceMode === 'auto' && P.id === 'qwen'); },
     check,
     start,
     prewarm,

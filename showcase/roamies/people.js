@@ -1,7 +1,8 @@
-// Character looks for the sidekick: Anime Girl, Sarah, Adrian, Rita X, Ultren and GlayOS. Each is a hologram
+// Character looks for the sidekick: Anime Girl, Sarah, Adrian, Rita X, Ultren, GlayOS and Capri. Each is a hologram
 // in the LED palette that fades out at the bottom like the JARVIS globe's projector, with a face that blinks,
 // follows the cursor, talks with the real voice level and acts out moods. Hair moves with the body: the anime
-// girl's twin tails swing, Sarah's long hair sways, Adrian's quiff bounces, Rita's swept waves swing.
+// girl's twin tails swing, Sarah's long hair sways, Adrian's quiff bounces, Rita's swept waves swing and
+// Capri's glitchy twin tails swing.
 // 10-dither.js calls in here when the look is one of these, as it does jarvis.js. Pure drawing: it composes a
 // small grid of levels, then writes it through the kit's put.
 //
@@ -121,6 +122,43 @@
         rows: ['...hhhhh...', '..hhhhhhhh.', '.hhhssshhhh', '.hssssssshT', '.sssssssshT', '..ssssssshT', '...ssssshTt', '....zszhTt.', '..CCkwkCtCC'],
       },
     },
+    // Capri: a glitchy hologram girl who lives in a chip, visible only to her host. Neon pink twin tails full of
+    // glitch squares, bright digital skin in greens, an X patched over one eye, a toothy grin, and a black outfit
+    // with neon trim and a little data screen on the chest. (Her red lightning can't be drawn in levels; the
+    // glitch squares she sheds when thrilled stand in for it.)
+    capri: {
+      L: {
+        w: 29, cy: 14, fade: 5, eye: [2, 12], mouth: 18, tail: [6, 28],
+        patch: [[2, 21, '44'], [4, 5, '4'], [6, 24, '3'], [9, 2, '4'], [26, 12, '343'], [27, 12, '434']],
+        over: [[12, 17, '0'], [12, 19, '0'], [13, 18, '0'], [14, 17, '0'], [14, 19, '0']],
+        mouths: {
+          closed: ['.00000.', '0044400', '..000..'], talk1: ['.00000.', '0044400', '.00000.'], talk2: ['.00000.', '0000000', '0444440', '.00000.'],
+          shout: ['.00000.', '0000000', '0444440', '0444440', '.00000.'], o: ['.0.', '0.0', '.0.'], frown: ['.000.', '0...0'],
+          grin: ['0.....0', '0000000', '0444440', '.00000.'], flat: ['.000.', '00000'],
+        },
+        rows: [
+          '...............', '.........hhhhhh', '......hhhHHHHHh', '....hhHHhhhhhhh', '...hhhhhhhhhhhh', '..hhhhhhhhhhhhh',
+          '.tthhhhhhhhhhhh', '.ttthhhhhhhhhhh', 'tttthhhhhhhhhhh', 'tttthhhhsssssss', 'tttthhhssssssss', 'ttTthhssssssshh',
+          'ttTthhsssssssss', 'ttTthhsssssssss', 'ttTthhsssssssss', 'ttTt.hsssssssss', 'ttTt.hsssssssss', 'ttTt.hhssssssss',
+          'ttTt..hssssssss', 'ttTt..h.sssssss', 'tTtt.....ssssss', 'tTtt.......ssss', 'tTt.........zss', 'tTt.........zss',
+          'tTt.....kkkkkzs', '.tt...kkCCCCCks', '.tt..kkCCCCCCCk', '.t..kkCCCCCCCCC', '..kkkCCCCCCCCCC', '.kkkCCCCCCCCCCC',
+        ],
+      },
+      S: {
+        w: 17, cy: 8, fade: 3, eye: [2, 8], mouth: 11, tail: [4, 16],
+        over: [[8, 11, '0'], [9, 12, '0']],
+        mouths: {
+          closed: ['0.0'], talk1: ['0.0', '000'], talk2: ['000', '040'], shout: ['000', '040', '000'], o: ['0'],
+          frown: ['0.0'], grin: ['000', '040'], flat: ['000'],
+        },
+        rows: ['........h', '.....hhhh', '....hHHHH', '..hhhhhhh', 'tthhhhhhh', 'tthhhhhhh', 'tThhhshhs', 'tThhsssss', 'tThssssss', 'tThssssss', 'tT.hsssss', 'tT..sssss', 'tT....sss', 't......zs', 't....kkzs', '...kkCCCk', '.kCCCCCCC'],
+      },
+      X: {
+        w: 11, cy: 4, fade: 1, eye: [1, 3], mouth: 5, tail: [1, 7],
+        mouths: { closed: ['00'], talk1: ['00'], talk2: ['00'], shout: ['00'], o: ['0'], frown: ['0'], grin: ['00'], flat: ['0'] },
+        rows: ['....hh', '..hhhh', '.hhhhh', 'thhsss', 'thssss', 'thssss', 't..sss', 't...zs', '..kCCk'],
+      },
+    },
     // Ultren: a chrome war machine, front on. A segmented skull with a crest down the middle, an angry brow
     // over deep sockets with glowing slit eyes, hooks sweeping down from the temples, a long narrow jaw, a cabled neck
     // and heavy armoured shoulders.
@@ -223,6 +261,11 @@
     rita: {
       L: { open: ['.22200', '00000.', '04110.', '01110.', '.222..'], wide: ['.22200', '00000.', '04110.', '01110.', '01110.', '.222..'], shut: ['......', '......', '....00', '00000.', '.0.0..'], happy: ['......', '......', '.000.0', '0...0.'], dizzy: ['0...0', '.0.0.', '..0..', '.0.0.', '0...0'], sleepy: ['......', '......', '......', '00000.', '....00'] },
       S: { open: ['00', '40'], wide: ['00', '40', '00'], shut: ['..', '00'], happy: ['.0.', '0.0'], dizzy: ['0.0', '.0.'], sleepy: ['..', '00'] },
+      X: { open: ['0', '0'], wide: ['0', '0'], shut: ['.', '0'], happy: ['0'], dizzy: ['0'], sleepy: ['.', '0'] },
+    },
+    capri: {
+      L: { open: ['00000.', '044100', '01110.', '01220.', '.222..'], wide: ['00000.', '044100', '01110.', '01110.', '01220.', '.222..'], shut: ['......', '......', '000000', '.0....'], happy: ['......', '.000..', '0...0.'], dizzy: ['0...0', '.0.0.', '..0..', '.0.0.', '0...0'], sleepy: ['......', '......', '00000.'] },
+      S: { open: ['00', '40'], wide: ['00', '40', '00'], shut: ['..', '00'], happy: ['.0.', '0.0'], dizzy: ['0.0', '.0.', '0.0'], sleepy: ['..', '00'] },
       X: { open: ['0', '0'], wide: ['0', '0'], shut: ['.', '0'], happy: ['0'], dizzy: ['0'], sleepy: ['.', '0'] },
     },
     // Glowing slits in deep sockets, angled down to the middle.
@@ -389,6 +432,15 @@
           if (size === 'L') stamp(G, ['.4.', '444', '.4.'], sx - 1, sy - 1); else set(G, sx, sy, 4);
         }
       }
+      // Capri sheds little glitch squares when she's thrilled.
+      if (who === 'capri' && size !== 'X' && (st.act === 'hype' || st.happy > 0.5)) {
+        for (let i = 0; i < 3; i++) {
+          if (Math.sin(t * 7 + i * 2.4) < -0.2) continue;
+          const ang = i * 2.3 + t * 1.1, d = size === 'L' ? 14 : 8;
+          const sx = Math.round(x + Math.cos(ang) * d), sy = Math.round(y + a.cy - 3 + Math.sin(ang) * d * 0.7);
+          stamp(G, ['44', '44'], sx, sy);
+        }
+      }
       // Asleep: a small z rising beside the head.
       if (st.sleepy > 0.5 && size !== 'X') {
         const zx = x + (size === 'L' ? 12 : 7), zy = y + (size === 'L' ? 2 : 0) - (Math.floor(t * 1.5) % 2);
@@ -397,5 +449,5 @@
     },
   });
 
-  R.people = { anime: person('anime'), sarah: person('sarah'), adrian: person('adrian'), rita: person('rita'), ultren: person('ultren'), glayos: person('glayos'), ken: person('ken') };
+  R.people = { anime: person('anime'), sarah: person('sarah'), adrian: person('adrian'), rita: person('rita'), capri: person('capri'), ultren: person('ultren'), glayos: person('glayos'), ken: person('ken') };
 })();

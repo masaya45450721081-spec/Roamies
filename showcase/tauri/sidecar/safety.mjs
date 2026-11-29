@@ -492,8 +492,14 @@ export function checkLink(url, { home = null, executable = false } = {}) {
   return verdict(SAFE);
 }
 
-/** A yes from the user, typed or spoken. */
-export const isYes = (text) => /^\s*(y|yes|yeah|yep|yup|ok|okay|sure|go|go ahead|do it|run it|allow|confirm)\b/i.test(String(text ?? ''));
+/** A yes from the user, typed or spoken. The Japanese words are the approval-B phrases (the hub skill's
+ *  合言葉): the whole reply must be one of them, so a casual はい or うん never counts, and neither does a
+ *  sentence that merely contains the word (承認しない is a no, 承認しますか is a question). */
+const JA_YES = /^\s*承認(して|します|する)?[\s。．、!！?？]*$/;
+export const isYes = (text) => {
+  const t = String(text ?? '');
+  return /^\s*(y|yes|yeah|yep|yup|ok|okay|sure|go|go ahead|do it|run it|allow|confirm)\b/i.test(t) || JA_YES.test(t);
+};
 
 // ---------- drawing on screen ----------
 

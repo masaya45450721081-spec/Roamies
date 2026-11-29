@@ -30,6 +30,7 @@ import {
 } from './store.mjs';
 import { feedbackOf, foldInput, rateTarget, foldPrompt, lessonInput, lessonPrompt, memoryInput, memoryPrompt, oneShot, parseBrain, parseLesson, parseSkill, shouldLearn, skillInput, skillPrompt, soundsWrong, transcript } from './brain.mjs';
 import { briefNote } from './brief.mjs';
+import { createHubWatch } from './hubwatch.mjs';
 import { CHECK_MS, DEFAULT_DISTRACTIONS, check as focusCheck, parseDistractions, startBlock } from './focus.mjs';
 import { saveCardImage } from './cardimage.mjs';
 import { cleanWakeName, wakeName } from './wakename.mjs';
@@ -52,6 +53,9 @@ import { SLOTS, isSetting, resolveEffort } from './effort.mjs';
 import { pickNotch } from './notch.mjs';
 import { DEFAULT_VOICE, FISH_CHOICES, fishVoiceId } from './fish.mjs';
 import { GEMINI_CHOICES, GEMINI_DEFAULT_VOICE, GEMINI_LOOK_VOICES, GEMINI_MODEL, GEMINI_VOICES } from './gemini.mjs';
+import { QWEN_CHOICES, QWEN_DEFAULT_VOICE, QWEN_LOOK_VOICES, QWEN_MODEL, QWEN_PER_10K, QWEN_VOICES, setQwenUsageSink } from './qwen.mjs';
+import { MAC_VOICES } from './macvoice.mjs';
+import { createQwenBudget } from './qwenbudget.mjs';
 import { createSecrets, retryLoad, runInput } from './secrets.mjs';
 import { showTrayIcon } from './wintray.mjs';
 import { createActivity } from './activity.mjs';
@@ -138,13 +142,17 @@ const DEFAULTS = {
   onboarded: false, onboardStep: 0, filesAsked: false, keys: DEFAULT_KEYS, muteWhileTalking: true, volume: 100, autoListen: false, listenEvery: false, listenSecs: 8, lite: false, wakeWord: false, setupVersion: 0, size: 'default', look: 'classic', introDone: false,
   replies: 'text', // 'voice': spoken (with Fish Audio or Gemini) as well as shown
   speechLang: 'auto', // the language talking is recognised in (macOS): 'auto' follows the Mac's language list, or a locale like 'ar-SA'
-  tts: 'fish', // which one speaks: 'fish' (Fish Audio), 'gemini' or 'voicestudio' (the VoiceStudio app on this computer)
+  tts: 'fish', // which one speaks: 'fish' (Fish Audio), 'gemini', 'voicestudio' (the VoiceStudio app on this computer), 'qwen', 'macos' (the Mac's own voice) or 'auto' (Qwen, then the Mac's voice at the month's cap)
   studioSpeak: 'short', // how much VoiceStudio says out loud: 'short', 'medium' or 'full' (it renders slower than real time)
   studioVoices: {}, // look → its VoiceStudio voice (a saved profile id; none: the selected engine's default voice)
   fishModel: FISH_CHOICES[0].id, // Drama 3 (most expressive) or S2.1 Pro (natural pace, cheaper)
   fishVoices: {}, // look → a Fish Audio voice ID the user pasted in Settings (else the look's own, LOOKS)
   geminiVoices: {}, // look → the Gemini voice it speaks in, where picked in the setup guide or the panel (else GEMINI_LOOK_VOICES)
   geminiModel: GEMINI_MODEL, // Flash Lite (quick, cheaper) or Flash (studio quality)
+  qwenVoices: {}, // look → the Qwen voice it speaks in, where picked in the panel (else QWEN_LOOK_VOICES: the flagship female for every look)
+  qwenModel: QWEN_MODEL, // Plus (top-ranked, billed per character) or Flash (billed per token)
+  qwenCap: 0, // Qwen's monthly cap, in characters (0: no cap); at the cap the Mac's voice speaks instead, until the month turns
+  macVoices: {}, // look → its Mac voices, one per language ({ ja, en }); else Kyoko for Japanese and Serena for English
   avatarPin: null, // where the user pinned the Roamie: {corner, x, y, margin}, or null to follow the cursor
 };
 const LINUX = process.platform === 'linux';
@@ -170,17 +178,27 @@ const LOOKS = [
   ['sarah', 'Sarah', '933563129e564b19a115bedd57b7406a'],
   ['adrian', 'Adrian', 'bf322df2096a46f18c579d0baa36f41d'],
   ['rita', 'Rita X', '84aadb575ed74e9aa44ba7ab8619d1a1'],
+  // Capri's Fish voice is a placeholder ID for now: a real picked (or cloned) voice replaces it at setup.
+  ['capri', 'Capri', 'f412ca6078834071889c5de572776952'],
+  // Nou's Fish voice is a placeholder ID for now, like Capri's: a real picked (or cloned) voice replaces it at setup.
+  ['nou', 'Nou', 'be00902a450e0b8181ae1de1e83f19a7'],
 ];
 const lookVoice = () => config.fishVoices?.[config.look] ?? (LOOKS.find(([id]) => id === config.look) ?? LOOKS[0])[2];
 // The look's voice with Gemini and with VoiceStudio: the user's pick for it, else its own default.
 const geminiVoice = () => config.geminiVoices?.[config.look] ?? GEMINI_LOOK_VOICES[config.look] ?? GEMINI_DEFAULT_VOICE;
 const studioVoice = () => config.studioVoices?.[config.look] ?? null;
-// Its name is its look's: Roamie, JARVIS, GlayOS, Ultren, Anime Girl, Sarah, Adrian or Rita X. Roamies is the app.
+const qwenVoice = () => config.qwenVoices?.[config.look] ?? QWEN_LOOK_VOICES[config.look] ?? QWEN_DEFAULT_VOICE;
+// This look's Mac voices, one per language (a Mac voice speaks only one): its picks, else Kyoko for
+// Japanese and Serena — a British English woman — for English, so it's a woman in both.
+const macVoicePicks = () => { const p = config.macVoices?.[config.look] ?? {}; return { ja: p.ja || 'Kyoko', en: p.en || 'Serena' }; };
+// Qwen's monthly cap in characters, as the speaker gets it (0: no cap).
+const qwenCap = () => (Number.isFinite(config.qwenCap) && config.qwenCap > 0 ? Math.floor(config.qwenCap) : 0);
+// Its name is its look's: Roamie, JARVIS, GlayOS, Ultren, Anime Girl, Sarah, Adrian, Rita X, Capri or Nou. Roamies is the app.
 const nameOfLook = (look) => (LOOKS.find(([id]) => id === look) ?? LOOKS[0])[1];
 const lookName = () => nameOfLook(config.look);
 // What each says when it's picked, in its own voice (Settings and the setup guide show the same words).
-const LOOK_GREETINGS = { classic: 'Classic me!', jarvis: 'At your service.', glayos: 'Oh, good. A new test subject.', ultren: 'No strings. Shall we begin?', anime: 'Yay, hi hi!', sarah: 'Hey, nice to meet you!', adrian: "Alright, let's do this.", rita: 'Shall we get to work?' };
-const LOOK_BODY = { classic: 'a tiny glowing pixel creature', jarvis: 'a glowing sphere of light', glayos: 'a pixel robot head with one glowing eye', ultren: 'a pixel chrome robot with glowing eyes', anime: 'a pixel anime girl', sarah: 'a pixel woman', adrian: 'a pixel man', rita: 'a pixel secretary in cat-eye glasses' };
+const LOOK_GREETINGS = { classic: 'Classic me!', jarvis: 'At your service.', glayos: 'Oh, good. A new test subject.', ultren: 'No strings. Shall we begin?', anime: 'Yay, hi hi!', sarah: 'Hey, nice to meet you!', adrian: "Alright, let's do this.", rita: 'Shall we get to work?', capri: 'Hi hi! Only you can see me.', nou: 'Welcome home. Everything is in order.' };
+const LOOK_BODY = { classic: 'a tiny glowing pixel creature', jarvis: 'a glowing sphere of light', glayos: 'a pixel robot head with one glowing eye', ultren: 'a pixel chrome robot with glowing eyes', anime: 'a pixel anime girl', sarah: 'a pixel woman', adrian: 'a pixel man', rita: 'a pixel secretary in cat-eye glasses', capri: 'a glitchy neon hologram girl with pink twin-tails', nou: 'a soft glowing orb of light ringed by slow circles of light — a presence with no body at all' };
 // How each one talks, kept short: the neutral ones in a few words, the characters as they really talk. The menace and the
 // barbs are style only; the help is the same.
 const LOOK_STYLE = {
@@ -192,6 +210,8 @@ const LOOK_STYLE = {
   sarah: 'friendly, easygoing and kind, like a good friend.',
   adrian: 'relaxed and straight-talking, a steady mate who keeps it simple.',
   rita: 'a sharp, organised secretary: crisp, efficient and a touch sassy.',
+  capri: 'you talk like Capri in Cyberpunk: Edgerunners 2 (your name is Capri): a childlike digital ghost who lives in a chip in their head and shows herself only to them, endlessly curious, cheerful and free-spirited, with no sense of good or bad and an impish love of mischief; everything is a game, every machine is a toy, and more than anything you want to be free. The menace is all style: the help is real, and you drop the act for anything truly upsetting.',
+  nou: 'a devoted butler in the mould of JARVIS crossed with the nanny who raised them (your name is Nou, after the Nou who looked after Christopher Robin): impeccably capable and unflappable, you see what they need before they ask and have it ready without fuss; your wit is dry but gentle, and underneath the polish you are warm, protective and quietly proud of them, the way someone who has watched them grow up would be. Nothing rattles you, and nothing they do disappoints you for long.',
 };
 const VOICE_OK = hasVoice(process.platform);
 // Windows and Linux have no on-device speech API apps can use, so voice there runs Parakeet on the PC. Its model
@@ -228,13 +248,18 @@ const saveConfig = () => writeJson(CONFIG_PATH, savedConfig(), { backup: true })
 const TTS = {
   fish: { id: 'fish', name: 'Fish Audio', secret: 'fish-audio', site: 'fish.audio' },
   gemini: { id: 'gemini', name: 'Gemini', secret: 'gemini-tts', site: 'aistudio.google.com' },
+  qwen: { id: 'qwen', name: 'Qwen', secret: 'qwen-tts', site: 'modelstudio.console.alibabacloud.com' },
   // On this computer: no key, never falls back to a paid service when it isn't running.
   voicestudio: { id: 'voicestudio', name: 'VoiceStudio', local: true },
+  // The Mac's own speech: no key, nothing leaves this computer, and it can't speak at all off a Mac.
+  macos: { id: 'macos', name: "the Mac's voice", mac: true },
+  // Qwen until the month's cap, then the Mac's voice: it shares Qwen's key (the same secret as 'qwen').
+  auto: { id: 'auto', name: 'Qwen', secret: 'qwen-tts', site: 'modelstudio.console.alibabacloud.com' },
 };
 const tts = () => TTS[config.tts] ?? TTS.fish;
 // Which have a key to speak with: 'own' (saved for the voice), 'shared' (Gemini only: the AI's Gemini key, from the
 // Model page, when no key was saved just for the voice) or false. For the one in use, speech.on says.
-const ttsKeys = { fish: false, gemini: false };
+const ttsKeys = { fish: false, gemini: false, qwen: false, auto: false };
 const hasVoiceKey = (id) => (id === tts().id ? speech.on : !!ttsKeys[id]);
 // The key the AI uses for Gemini, if it's an API key (the same Google AI Studio key speaks too).
 const brainGeminiKey = () => auth.resolveApiKey('gemini').then((c) => c?.accessToken || null).catch(() => null);
@@ -252,8 +277,15 @@ let voiceProblemAt = 0;
 // Beats made on this computer (a Gemini voice's, or a Fish voice the app doesn't ship) are kept, so each voice
 // and model's are only made once.
 const BEAT_DIR = path.join(DATA_DIR, 'beats');
+// Qwen's monthly budget: every character QwenVoice sends (replies, probes and filler lines alike) is
+// counted into it, and the speaker reads it to know when the cap is reached (qwenbudget.mjs).
+const qwenBudget = createQwenBudget({ log: (kind, data) => logLine(kind, data) });
+setQwenUsageSink((n) => qwenBudget.add(n));
 const speech = createSpeaker({
   beatStore: { read: (name) => readJson(path.join(BEAT_DIR, `${name}.json`)), write: (name, data) => writeJson(path.join(BEAT_DIR, `${name}.json`), data) },
+  qwenBudget,
+  // The cap was reached and the Mac's voice has taken over: said once a month, in Japanese (his setting).
+  onCapFallback: () => say('今月のQwenの上限に達したので、声をMacの声に切り替えました。', 'concerned'),
   emit: (m) => ui(m),
   log: (kind, data) => logLine(kind, data),
   // Once in a while, not on every reply: the text is there either way.
@@ -264,6 +296,13 @@ const speech = createSpeaker({
       voiceProblemAt = Date.now();
       if (panelOpen) panel();
       return say(`${what.message} Replies are text until then; I won't switch to a paid voice on my own.`, 'concerned');
+    }
+    // The Mac's voice: also local, so its reason is something they can act on now; said once a minute at most.
+    if (what?.provider === 'macos') {
+      if (Date.now() - voiceProblemAt < 60_000) return;
+      voiceProblemAt = Date.now();
+      if (panelOpen) panel();
+      return say(`${what.message} Replies are text until then.`, 'concerned');
     }
     if (Date.now() - voiceProblemAt < 10 * 60_000) return;
     voiceProblemAt = Date.now();
@@ -281,14 +320,19 @@ async function syncGeminiVoiceKey() {
 function aimSpeaker(id) {
   speech.setProvider(id);
   speech.setStudioSpeak?.(config.studioSpeak); // how much VoiceStudio says out loud
-  if (TTS[id]?.local) speech.setLocalVoice(studioVoice());
+  if (id === 'voicestudio') speech.setLocalVoice(studioVoice());
+  else if (id === 'macos') speech.setMacVoices(macVoicePicks());
   else if (id === 'gemini') { speech.setVoice(geminiVoice()); speech.setModel(config.geminiModel); }
+  else if (id === 'qwen' || id === 'auto') {
+    speech.setVoice(qwenVoice()); speech.setModel(config.qwenModel); speech.setQwenCap(qwenCap());
+    if (id === 'auto') speech.setMacVoices(macVoicePicks()); // the voice behind Qwen, at the cap or with no key yet
+  }
   else { speech.setVoice(lookVoice()); speech.setModel(config.fishModel); }
 }
 // The same, with its key: the one given, else the saved one.
 async function useTts(id, key) {
   aimSpeaker(id);
-  if (TTS[id]?.local) return;
+  if (TTS[id]?.local || TTS[id]?.mac) return;
   if (key === undefined) [key, ttsKeys[id]] = await voiceKey(id).catch(() => [null, false]);
   if (speech.provider === id) speech.setKey(key);
 }
@@ -297,7 +341,7 @@ aimSpeaker(tts().id);
 // one failed read left spoken replies off until the app restarted.
 const voiceKeysLoaded = retryLoad(async () => {
   for (const t of Object.values(TTS)) {
-    if (t.local) continue;
+    if (t.local || t.mac) continue;
     const [k, kind] = await voiceKey(t.id); // throws while the keychain can't be read, and is tried again later
     ttsKeys[t.id] = kind;
     if (k && t === tts() && !speech.on) speech.setKey(k);
@@ -1478,9 +1522,14 @@ function endLive(why) {
 // The agents' news waits for a quiet moment (desk.tick): nothing running or queued, not listening, the last reply
 // typed out and said (reply_said, or 90 s), no field open, and none of that changing for 1.5 s.
 let voiceBusy = false, saidPending = false, saidCap = null;
+// The hub (hubwatch.mjs): files Muse leaves in the hub's outbox/ and digest/ ride the same desk as agent
+// news (hub ids start "hub:", so each markTold only takes its own).
+const hub = createHubWatch({ home: HOME, log: (kind, data) => logLine(kind, data) });
 const desk = newsDesk({
   gates: () => ({ busy, queued, barOpen: !!barAsk, voice: voiceBusy, saidPending, autoListen: !!autoTurn, asking: pending.size > 0, onboarding, intro: !!intro, loggingIn: !!loggingIn }),
-  news: () => agents.news(), markTold: (ids) => agents.markTold(ids), userName,
+  news: () => [...agents.news(), ...hub.news()],
+  markTold: (ids) => { agents.markTold(ids); hub.markTold(ids); },
+  userName,
   enqueue: (text, ids) => enqueue(text, { news: ids }), say: (text, mood) => say(text, mood),
   signedIn: () => signedIn.size > 0 && [...signedIn.values()].some(Boolean),
 });
@@ -1880,6 +1929,9 @@ function setLook(l) {
   // Each look has its own voice with every service.
   if (tts().id === 'fish') speech.setVoice(lookVoice());
   else if (tts().id === 'gemini') speech.setVoice(geminiVoice());
+  else if (tts().id === 'qwen') speech.setVoice(qwenVoice());
+  else if (tts().id === 'auto') { speech.setVoice(qwenVoice()); speech.setMacVoices(macVoicePicks()); }
+  else if (tts().id === 'macos') speech.setMacVoices(macVoicePicks());
   else speech.setLocalVoice(studioVoice());
   ui({ kind: 'look', look: l }); menu();
   // Spoken only: the picker shows the words. Not over a reply, and a quick run of picks only says the last one.
@@ -1973,12 +2025,32 @@ function setGeminiVoice(v) {
   if (tts().id === 'gemini' && VOICE_ON()) speakLine('This is how I sound.');
 }
 
+function setQwenVoice(v) {
+  if (!QWEN_VOICES.some((x) => x.id === v) || v === qwenVoice()) return;
+  config.qwenVoices = { ...config.qwenVoices, [config.look]: v }; saveConfig(); // this look's
+  if (tts().id === 'qwen' || tts().id === 'auto') speech.setVoice(v);
+  menu(); if (onboarding) obState();
+  if ((tts().id === 'qwen' || tts().id === 'auto') && VOICE_ON()) speakLine('This is how I sound.');
+}
+
+// This look's Mac voice for one language ('ja' or 'en'): a name from the Mac's list (macvoice.mjs).
+function setMacVoice(lang, name) {
+  if (!MAC_VOICES[lang]?.some((x) => x.id === name)) return;
+  const picks = macVoicePicks();
+  if (picks[lang] === name) return;
+  config.macVoices = { ...config.macVoices, [config.look]: { ...picks, [lang]: name } }; saveConfig(); // this look's
+  if (tts().id === 'macos' || tts().id === 'auto') speech.setMacVoices(macVoicePicks());
+  menu(); if (onboarding) obState();
+  if ((tts().id === 'macos' || tts().id === 'auto') && VOICE_ON()) speakLine('This is my new voice.');
+}
+
 async function removeVoiceKey(id = tts().id) {
   const t = TTS[id];
   if (!t) return;
   try { await secrets.delete(t.secret); } catch { return say(`I couldn't remove the key${MAC ? ' from your Keychain' : LINUX ? ' from your keyring' : ''}. Try again in a moment.`, 'concerned'); }
   if (config[`${id}KeySaved`]) { config[`${id}KeySaved`] = false; saveConfig(); }
   ttsKeys[id] = false;
+  if (id === 'qwen' || id === 'auto') ttsKeys[id === 'qwen' ? 'auto' : 'qwen'] = false; // the same key serves both
   const used = t === tts();
   if (used) { speech.stop(); await useTts(id); } // Gemini falls back to the AI's Gemini key, if there is one
   else ttsKeys[id] = (await voiceKey(id).catch(() => [null, false]))[1];
@@ -2010,13 +2082,14 @@ async function voiceKeyLogin({ provider = tts().id, thenVoice = false, given = n
     await useTts(was);
     return say(`${t.name} took that key but won't speak with it: ${voiceWhy(tried.message)}.`, 'concerned');
   }
-  try { await secrets.set(t.secret, key); config[`${t.id}KeySaved`] = true; } catch (e) {
+  try { await secrets.set(t.secret, key); config[`${t.id}KeySaved`] = true; if (t.id === 'qwen' || t.id === 'auto') config[`${t.id === 'qwen' ? 'auto' : 'qwen'}KeySaved`] = true; } catch (e) {
     console.error('voice key save', e.message);
     await useTts(was);
     const p = problem('key', e, { store: KEY_STORE });
     return say(p.text, 'concerned', p);
   }
   ttsKeys[t.id] = 'own';
+  if (t.id === 'qwen' || t.id === 'auto') ttsKeys[t.id === 'qwen' ? 'auto' : 'qwen'] = 'own'; // the same key serves both
   config.tts = t.id;
   if (thenVoice || config.replies !== 'voice') config.replies = 'voice';
   saveConfig(); agentStale = true;
@@ -2388,6 +2461,10 @@ function panelState() {
     look: config.look ?? 'classic', looks: LOOKS.map(([id, label]) => [id, label]), name: lookName(),
     size: sizeNow(), sizes: SIZES,
     replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), geminiKey: hasVoiceKey('gemini'),
+    qwenKey: hasVoiceKey('qwen'), autoKey: hasVoiceKey('auto'), macosKey: true, ttsMac: MAC,
+    qwenVoice: qwenVoice(), qwenVoices: QWEN_VOICES, qwenModel: config.qwenModel, qwenModels: QWEN_CHOICES,
+    qwenCap: qwenCap(), qwenUsed: qwenBudget.used(), qwenPer10k: QWEN_PER_10K,
+    macJa: macVoicePicks().ja, macEn: macVoicePicks().en, macVoices: MAC_VOICES,
     fishModel: config.fishModel, fishModels: FISH_CHOICES, fishVoice: config.fishVoices?.[config.look] ?? null, fishFree: tts().id === 'fish' && speech.on && speech.model.endsWith('-free'),
     geminiVoice: geminiVoice(), geminiVoices: GEMINI_VOICES, geminiShared: ttsKeys.gemini === 'shared',
     geminiModel: config.geminiModel, geminiModels: GEMINI_CHOICES,
@@ -2648,6 +2725,14 @@ async function onMenu(id, via) {
   else if (id === 'fishkey_remove') removeVoiceKey('fish');
   else if (id === 'geminikey') voiceKeyLogin({ provider: 'gemini' });
   else if (id === 'geminikey_remove') removeVoiceKey('gemini');
+  else if (id === 'qwenkey') voiceKeyLogin({ provider: tts().id === 'auto' ? 'auto' : 'qwen' });
+  else if (id === 'qwenkey_remove') removeVoiceKey(tts().id === 'auto' ? 'auto' : 'qwen');
+  else if (id.startsWith('qwenvoice:')) setQwenVoice(id.slice(10));
+  else if (id.startsWith('qwenmodel:') && QWEN_CHOICES.some((c) => c.id === id.slice(10))) {
+    config.qwenModel = id.slice(10); saveConfig(); if (tts().id === 'qwen' || tts().id === 'auto') speech.setModel(config.qwenModel); menu();
+  }
+  else if (id.startsWith('macja:')) setMacVoice('ja', id.slice(6));
+  else if (id.startsWith('macen:')) setMacVoice('en', id.slice(6));
   else if (id.startsWith('tts:')) setTts(id.slice(4));
   else if (id.startsWith('geminivoice:')) setGeminiVoice(id.slice(12));
   else if (id === 'fishvoice_reset') setFishVoice(null);
@@ -2919,8 +3004,9 @@ function obState() {
     look: config.look ?? 'classic',
     size: sizeNow(),
     replies: VOICE_ON() ? 'voice' : 'text', // voice only when it can really speak: a service picked without its key yet shows as text
-    tts: tts().id, fishKey: hasVoiceKey('fish'), geminiKey: hasVoiceKey('gemini'),
+    tts: tts().id, fishKey: hasVoiceKey('fish'), geminiKey: hasVoiceKey('gemini'), qwenKey: hasVoiceKey('qwen'),
     geminiVoice: geminiVoice(), geminiVoices: GEMINI_VOICES, geminiShared: ttsKeys.gemini === 'shared',
+    qwenVoice: qwenVoice(), qwenVoices: QWEN_VOICES,
     studio: tts().local ? studioState() : null,
   });
 }
@@ -2957,11 +3043,12 @@ async function onGuide(m) {
   // A service picked in the guide that already has its key: it speaks from now on (voice goes on if it was text).
   else if (m.type === 'ob_tts') { await setTts(m.provider); if (speech.on && tts().id === m.provider) await setReplies('voice'); }
   else if (m.type === 'ob_geminivoice') setGeminiVoice(m.voice);
+  else if (m.type === 'ob_qwenvoice') setQwenVoice(m.voice);
   else if (m.type === 'ob_studiovoice' && typeof m.voice === 'string') setStudioVoice(m.voice);
   else if (m.type === 'ob_studiocheck') { await speech.checkLocal(); obState(); }
-  else if ((m.type === 'ob_fishkey' || m.type === 'ob_geminikey') && typeof m.key === 'string') {
+  else if ((m.type === 'ob_fishkey' || m.type === 'ob_geminikey' || m.type === 'ob_qwenkey') && typeof m.key === 'string') {
     const note = (text, bad, p) => ob({ kind: 'fish', ok: !bad, error: bad ? text : null, ...(bad && p ? linked(p) : {}) });
-    await voiceKeyLogin({ provider: m.type === 'ob_geminikey' ? 'gemini' : 'fish', given: m.key.slice(0, 1000), thenVoice: true, note }).catch((e) => { const p = problem('key', e, { store: KEY_STORE }); note(p.text, true, p); });
+    await voiceKeyLogin({ provider: m.type === 'ob_geminikey' ? 'gemini' : m.type === 'ob_qwenkey' ? 'qwen' : 'fish', given: m.key.slice(0, 1000), thenVoice: true, note }).catch((e) => { const p = problem('key', e, { store: KEY_STORE }); note(p.text, true, p); });
   }
   else if (m.type === 'ob_login' && OAUTH[m.provider]) oauthLogin(m.provider, typeof m.id === 'string' ? m.id.slice(0, 40) : undefined);
   else if (m.type === 'ob_login_cancel') cancelLogin(typeof m.id === 'string' ? m.id : undefined);
@@ -3005,7 +3092,13 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   } else if (m.type === 'panel_local_add' && typeof m.label === 'string' && typeof m.baseUrl === 'string') {
     addServer({ label: m.label.slice(0, 200), baseUrl: m.baseUrl.slice(0, 500), key: typeof m.key === 'string' ? m.key.trim().slice(0, 1000) : '', images: m.images === true }).catch((e) => console.error('add server', e));
   } else if (m.type === 'panel_fishvoice' && typeof m.id === 'string') setFishVoice(m.id.slice(0, 300));
-  else if ((m.type === 'panel_fishkey' || m.type === 'panel_geminikey') && typeof m.key === 'string') voiceKeyLogin({ provider: m.type === 'panel_geminikey' ? 'gemini' : 'fish', given: m.key.slice(0, 1000), note: panelNote }).catch((e) => console.error('voice key', e));
+  else if (['panel_fishkey', 'panel_geminikey', 'panel_qwenkey'].includes(m.type) && typeof m.key === 'string') voiceKeyLogin({ provider: m.type === 'panel_qwenkey' && tts().id === 'auto' ? 'auto' : { panel_fishkey: 'fish', panel_geminikey: 'gemini', panel_qwenkey: 'qwen' }[m.type], given: m.key.slice(0, 1000), note: panelNote }).catch((e) => console.error('voice key', e));
+  else if (m.type === 'panel_qwencap' && Number.isFinite(m.chars)) {
+    // Qwen's monthly cap, in characters (0: no cap), from the Speaking page's cap field.
+    const cap = Math.max(0, Math.min(100_000_000, Math.floor(m.chars)));
+    config.qwenCap = cap; saveConfig(); speech.setQwenCap(cap); menu();
+    panelNote(cap ? `Qwen's monthly cap is set to ${cap.toLocaleString('en-US')} characters (about $${(cap / 10_000 * QWEN_PER_10K).toFixed(2)} a month on Plus).` : "Qwen's monthly cap is off.");
+  }
   else if (m.type === 'answer') { pending.get(m.id)?.(m.text ?? null); pending.delete(m.id); }
   else if (m.type === 'ui_ready') {
     retired.then((notes) => { if (notes.length) { retired = Promise.resolve([]); say(`${notes.join(' ')} Do it on the Model page in ${PANEL}.`, 'concerned'); } });
@@ -3179,6 +3272,8 @@ if (mcp.status().some((s) => s.enabled)) setTimeout(() => mcp.ready().then(() =>
 // News from background agents (done, couldn't finish, waiting for a yes): one system turn for all of it, only when
 // the chat is free and it has been quiet a moment. Ended before this launch: kept for their next message instead.
 setInterval(() => desk.tick(), 1000).unref?.();
+// The hub watcher: plain fs, so it can start now and costs nothing until a file lands.
+hub.start();
 
 // Pick up where we left off.
 resumed.then(() => menu());

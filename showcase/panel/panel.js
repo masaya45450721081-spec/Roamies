@@ -335,7 +335,7 @@
   // The header's Roamie: your look, reacting to what's going on. A short line beside it when something changes.
   // The same size and detail as the look tiles (fewer dots than that and the faces turn to noise).
   const avatar = liveRoamie($('avatar'), 100, 74, { y: 0.55 });
-  const QUIPS = { classic: 'Classic me!', jarvis: 'At your service.', glayos: 'Oh, good. A new test subject.', ultren: 'No strings. Shall we begin?', anime: 'Yay, hi hi!', sarah: 'Hey, nice to meet you!', adrian: "Alright, let's do this.", rita: 'Shall we get to work?' };
+  const QUIPS = { classic: 'Classic me!', jarvis: 'At your service.', glayos: 'Oh, good. A new test subject.', ultren: 'No strings. Shall we begin?', anime: 'Yay, hi hi!', sarah: 'Hey, nice to meet you!', adrian: "Alright, let's do this.", rita: 'Shall we get to work?', capri: 'Hi hi! Only you can see me.', nou: 'Welcome home. Everything is in order.' };
   let quipTimer = 0, seen = { look: null, update: null, opened: 0 };
   function quip(text, secs = 2.6) {
     const q = $('saying'), n = $('by');
@@ -801,7 +801,11 @@
       ) : null,
     ];
   }
-  const TTS_NAMES = { fish: 'Fish Audio', gemini: 'Gemini', voicestudio: 'VoiceStudio' };
+  const TTS_NAMES = { fish: 'Fish Audio', gemini: 'Gemini', qwen: 'Qwen', auto: '自動（Qwen優先）', macos: 'Macの声', voicestudio: 'VoiceStudio' };
+  const QWEN_WHY = {
+    'qwen-audio-3.1-tts-plus': 'The top-ranked one. About $0.30 per 10,000 characters sent, billed to your Alibaba Cloud account.',
+    'qwen-audio-3.1-tts-flash': 'Billed per token instead of per character. The monthly cap below counts characters either way.',
+  };
   // How loud I am: my voice and my sounds together (#136). Moving it shows the level; letting go saves it.
   function volumeRow() {
     const said = el('p', { className: 'why', 'aria-hidden': 'true' });
@@ -821,21 +825,27 @@
   function speakingPage() {
     // The service that speaks, each with its own key: Fish Audio's voice is the look's and it has models to pick
     // from; Gemini has a list of voices and two models; VoiceStudio runs on this computer and needs no key.
-    const tts = TTS_NAMES[state.tts] ? state.tts : 'fish', T = TTS_NAMES[tts], local = tts === 'voicestudio', hasKey = local || !!state[`${tts}Key`];
+    // Qwen and Automatic share Qwen's key (Automatic is Qwen until the month's cap, then the Mac's voice);
+    // the Mac's voice needs no key either. Off a Mac, the last two aren't offered: there's no built-in
+    // speech to speak with or fall back to.
+    const tts = TTS_NAMES[state.tts] ? state.tts : 'fish', T = TTS_NAMES[tts], local = tts === 'voicestudio';
+    const keyFor = tts === 'auto' ? 'qwen' : tts, keyless = local || tts === 'macos', hasKey = keyless || !!state[`${keyFor}Key`];
+    const providers = Object.entries(TTS_NAMES).filter(([id]) => state.ttsMac || (id !== 'macos' && id !== 'auto'));
     // Gemini can speak with the key the AI already has (the Model page), until the voice gets one of its own.
     const shared = tts === 'gemini' && hasKey && !!state.geminiShared;
     return [
       group('Spoken replies', 'Hear me as well as read me.', null,
         picks('Replies', [['text', 'Text only'], ['voice', 'Voice and text']], state.replies, (x) => {
-          if (x === 'voice' && !hasKey) { ui.key = tts; render(`key-${tts}`); note(`Add a ${T} key to hear me talk.`); return; }
+          if (x === 'voice' && !hasKey) { ui.key = keyFor; render(`key-${keyFor}`); note(`Add a ${TTS_NAMES[keyFor]} key to hear me talk.`); return; }
           act(`replies:${x}`);
-        }, 'replies', { text: 'I answer in writing only.', voice: `I say my answers out loud too, in the voice below${hasKey ? '' : `. Needs a ${T} key`}.` }),
+        }, 'replies', { text: 'I answer in writing only.', voice: `I say my answers out loud too, in the voice below${hasKey ? '' : `. Needs a ${TTS_NAMES[keyFor]} key`}.` }),
         volumeRow(),
         el('p', { className: 'sub', textContent: 'Voice provider' }),
-        picks('Voice provider', Object.entries(TTS_NAMES), tts, (x) => {
-          if (x !== 'voicestudio' && !state[`${x}Key`]) { ui.key = x; note(`Add a ${TTS_NAMES[x]} key to hear me talk.`); } // its key field opens with it
+        picks('Voice provider', providers, tts, (x) => {
+          const kx = x === 'auto' ? 'qwen' : x;
+          if (x !== 'voicestudio' && x !== 'macos' && !state[`${kx}Key`]) { ui.key = kx; note(`Add a ${TTS_NAMES[kx]} key to hear me talk.`); } // its key field opens with it
           act(`tts:${x}`);
-        }, 'tts', { fish: 'A voice for each look, acted out with feeling. Billed to your Fish Audio account.', gemini: "Google's voices: pick one of 30. Billed to your Google AI Studio account.", voicestudio: 'The free VoiceStudio app on this computer, in the engine and voices you set up there. Nothing leaves your computer.' }),
+        }, 'tts', { fish: 'A voice for each look, acted out with feeling. Billed to your Fish Audio account.', gemini: "Google's voices: pick one of 30. Billed to your Google AI Studio account.", qwen: "Alibaba's top-ranked voices, Japanese and English in the same voice. Billed per character to your Alibaba Cloud account.", auto: 'Qwen until the monthly cap below, then the Mac’s built-in voice for the rest of the month. Back to Qwen when the month turns.', macos: 'The Mac’s built-in voices: Kyoko for Japanese, a British voice for English. Free, and nothing leaves your computer.', voicestudio: 'The free VoiceStudio app on this computer, in the engine and voices you set up there. Nothing leaves your computer.' }),
         local ? el('div', { className: 'reveal', 'data-anim': 'studio' }, studioRows()) : null,
         local ? el('div', { className: 'reveal', 'data-anim': 'studio-speak' },
           el('p', { className: 'sub', textContent: 'How much it speaks' }),
@@ -853,6 +863,31 @@
             Object.fromEntries(state.geminiModels.map((c) => [c.id, `${GEMINI_WHY_LONG[c.id] ?? ''} ${geminiPrice(c)}`.trim()]))),
           el('p', { className: 'why', textContent: GEMINI_WHY[state.geminiModel] ?? '' }),
         ) : null,
+        (tts === 'qwen' || tts === 'auto') && hasKey && state.qwenVoices?.length ? el('div', { className: 'reveal', 'data-anim': 'qwen-voice' },
+          el('p', { className: 'sub', textContent: `Voice for ${state.name}` }),
+          el('span', { className: 'px field select' },
+            el('select', { 'aria-label': 'Qwen voice', 'data-k': 'qwenvoice', on: { change: (e) => act(`qwenvoice:${e.target.value}`) } },
+              state.qwenVoices.map((g) => el('option', { value: g.id, textContent: `${g.id} · ${g.style}`, selected: g.id === state.qwenVoice })))),
+        ) : null,
+        (tts === 'qwen' || tts === 'auto') && hasKey && state.qwenModels?.length ? el('div', { className: 'reveal', 'data-anim': 'qwen-model' },
+          el('p', { className: 'sub', textContent: 'Voice model' }),
+          picks('Voice model', state.qwenModels.map((c) => [c.id, c.name]), state.qwenModel, (x) => act(`qwenmodel:${x}`), 'qwenmodel',
+            Object.fromEntries(state.qwenModels.map((c) => [c.id, QWEN_WHY[c.id] ?? '']))),
+          el('p', { className: 'why', textContent: QWEN_WHY[state.qwenModel] ?? '' }),
+          qwenCapRow(),
+        ) : null,
+        (tts === 'macos' || tts === 'auto') && state.macVoices ? el('div', { className: 'reveal', 'data-anim': 'mac-voice' },
+          el('p', { className: 'sub', textContent: tts === 'auto' ? "The Mac's voice (at the cap, or with no Qwen key yet)" : `Voice for ${state.name}` }),
+          el('p', { className: 'sub', textContent: '日本語の声' }),
+          el('span', { className: 'px field select' },
+            el('select', { 'aria-label': 'Mac voice for Japanese', 'data-k': 'macja', on: { change: (e) => act(`macja:${e.target.value}`) } },
+              state.macVoices.ja.map((g) => el('option', { value: g.id, textContent: g.name, selected: g.id === state.macJa })))),
+          el('p', { className: 'sub', textContent: '英語の声 (English voice)' }),
+          el('span', { className: 'px field select' },
+            el('select', { 'aria-label': 'Mac voice for English', 'data-k': 'macen', on: { change: (e) => act(`macen:${e.target.value}`) } },
+              state.macVoices.en.map((g) => el('option', { value: g.id, textContent: g.name, selected: g.id === state.macEn })))),
+          el('p', { className: 'why', textContent: 'One Mac voice speaks one language, so each sentence is read in the voice for its language.' }),
+        ) : null,
         tts === 'fish' && state.replies === 'voice' && state.fishModels?.length ? el('div', { className: 'reveal', 'data-anim': 'fish-model' },
           el('p', { className: 'sub', textContent: 'Voice model' }),
           picks('Voice model', state.fishModels.map((c) => [c.id, c.name]), state.fishModel, (x) => act(`fishmodel:${x}`), 'fishmodel',
@@ -860,12 +895,27 @@
           el('p', { className: `why${state.fishFree ? ' late' : ''}`, textContent: state.fishFree ? "No credit left, so it's on Fish's free tier" : WHY[state.fishModel] ?? '' }),
           fishVoiceRow(),
         ) : null,
-        local ? null : el('div', { className: 'setting' },
-          el('span', {}, `${T} key`, el('small', { textContent: shared ? 'Shared with the Model page' : hasKey ? `Saved in ${where()}` : 'Needed for spoken replies' })),
+        keyless ? null : el('div', { className: 'setting' },
+          el('span', {}, `${TTS_NAMES[keyFor]} key`, el('small', { textContent: shared ? 'Shared with the Model page' : hasKey ? `Saved in ${where()}` : 'Needed for spoken replies' })),
           el('span', { className: 'row-btns' },
-            link(ui.key === tts ? 'Cancel' : shared ? 'Use another' : hasKey ? 'Change' : 'Add', () => toggleKey(tts), { k: `addkey:${tts}`, aria: hasKey ? `Change the ${T} key` : `Add a ${T} key` }),
-            hasKey && !shared && ui.key !== tts ? armed('Remove', 'Confirm', `${tts}key-remove`, `${tts}key_remove`, `Remove the ${T} key`) : null)),
-        local ? null : keyForm(tts, T, (key) => send({ type: `panel_${tts}key`, key }))),
+            link(ui.key === keyFor ? 'Cancel' : shared ? 'Use another' : hasKey ? 'Change' : 'Add', () => toggleKey(keyFor), { k: `addkey:${keyFor}`, aria: hasKey ? `Change the ${TTS_NAMES[keyFor]} key` : `Add a ${TTS_NAMES[keyFor]} key` }),
+            hasKey && !shared && ui.key !== keyFor ? armed('Remove', 'Confirm', `${keyFor}key-remove`, `${keyFor}key_remove`, `Remove the ${TTS_NAMES[keyFor]} key`) : null)),
+        keyless ? null : keyForm(keyFor, TTS_NAMES[keyFor], (key) => send({ type: `panel_${keyFor}key`, key }))),
+    ];
+  }
+  // Qwen's monthly cap: what's been sent this month, the cap in characters, and its cost on Plus
+  // ($0.30 per 10,000 characters). 0 or empty is no cap; at the cap the Mac's voice speaks instead.
+  function qwenCapRow() {
+    const used = state.qwenUsed ?? 0, cap = state.qwenCap ?? 0;
+    const input = el('input', { type: 'number', id: 'key-qwencap', min: 0, step: 10000, value: cap || '', placeholder: 'No cap', 'aria-label': 'Qwen monthly cap, in characters' });
+    const save = () => send({ type: 'panel_qwencap', chars: Math.max(0, Math.floor(Number(input.value) || 0)) });
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') save(); });
+    return [
+      el('p', { className: 'sub', textContent: 'Monthly cap' }),
+      el('p', { className: 'why', textContent: `Sent this month: ${used.toLocaleString('en-US')} characters${cap ? ` of ${cap.toLocaleString('en-US')} (about $${(cap / 10000 * (state.qwenPer10k ?? 0.3)).toFixed(2)} on Plus)` : ''}. At the cap, the Mac's voice speaks instead until the month turns.` }),
+      el('div', { className: 'setting' },
+        el('span', {}, 'Cap (characters)', el('small', { textContent: '0 or empty: no cap' })),
+        el('span', { className: 'row-btns' }, el('span', { className: 'px field' }, input), btn('Save', save, { k: 'save:qwencap' }))),
     ];
   }
   // This look's Fish Audio voice (#133): its own, or an ID or link pasted from fish.audio, with Reset to go back.
@@ -1355,7 +1405,7 @@
         { name: 'notion', remote: true, where: 'https://mcp.notion.com/mcp', enabled: true, state: 'needs-login', toolCount: 0, error: 'Requires login.' },
         { name: 'everything', remote: false, where: 'npx -y @modelcontextprotocol/server-everything', enabled: true, state: 'error', toolCount: 0, error: 'spawn npx ENOENT' },
         { name: 'files', remote: false, where: 'npx -y @modelcontextprotocol/server-filesystem ~/Desktop', enabled: false, state: 'off', toolCount: 0, error: null }],
-      name: 'Roamie', look: 'classic', looks: [['classic', 'Roamie'], ['jarvis', 'JARVIS'], ['glayos', 'GlayOS'], ['ultren', 'Ultren'], ['anime', 'Anime Girl'], ['sarah', 'Sarah'], ['adrian', 'Adrian'], ['rita', 'Rita X']],
+      name: 'Roamie', look: 'classic', looks: [['classic', 'Roamie'], ['jarvis', 'JARVIS'], ['glayos', 'GlayOS'], ['ultren', 'Ultren'], ['anime', 'Anime Girl'], ['sarah', 'Sarah'], ['adrian', 'Adrian'], ['rita', 'Rita X'], ['capri', 'Capri'], ['nou', 'Nou']],
       size: 'default', sizes: [['default', 'Default'], ['small', 'Small'], ['cursor', 'Cursor']],
       replies: 'voice', fishKey: true, fishModel: 'drama-3', fishFree: false,
       // ?tts=gemini: Gemini as the voice, its key saved.
