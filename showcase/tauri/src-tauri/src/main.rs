@@ -49,6 +49,7 @@ static HOST_DISABLED: AtomicBool = AtomicBool::new(false);
 static ONBOARDING: AtomicBool = AtomicBool::new(false);
 const ONBOARDING_LABEL: &str = "onboarding";
 const PANEL_LABEL: &str = "panel";
+const CONSOLE_LABEL: &str = "console";
 /// When the panel last hid because it lost focus: a click on the icon that caused it mustn't reopen it.
 static PANEL_BLURRED: Mutex<Option<Instant>> = Mutex::new(None);
 /// Counts opens, so a close that's still playing its animation can tell it was opened again and stay up.
@@ -140,6 +141,12 @@ fn to_overlays(app: &AppHandle, msg: &Value) {
 fn to_panel(app: &AppHandle, msg: &Value) {
     if let Some(w) = app.get_webview_window(PANEL_LABEL) {
         let _ = w.eval(format!("window.__panel&&__panel({msg})"));
+    }
+}
+
+fn to_console(app: &AppHandle, msg: &Value) {
+    if let Some(w) = app.get_webview_window(CONSOLE_LABEL) {
+        let _ = w.eval(format!("window.__console&&__console({msg})"));
     }
 }
 
@@ -945,6 +952,52 @@ fn set_panel_size(w: &WebviewWindow, pw: f64, h: f64, _s: f64) {
 #[cfg(not(target_os = "macos"))]
 fn set_panel_position(w: &WebviewWindow, x: f64, y: f64, _s: f64) {
     let _ = w.set_position(tauri::PhysicalPosition::new(x.round() as i32, y.round() as i32));
+}
+
+// ---------- console window ----------
+
+/// The main window: chat, memory and the work board (the panel stays settings-only). A plain window,
+/// not an overlay: normal decorations, resizable, centred. Closing it hides it instead of destroying
+/// it, so it comes back as it was and the sidecar hears about the close (console_closed); quitting the
+/// app lets the close through. Opening it (or bringing it forward) tells the sidecar (console_open),
+/// which is what makes it send the state.
+fn show_console(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(CONSOLE_LABEL) {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+        activate_window(app, CONSOLE_LABEL);
+        to_sidecar(app, &json!({ "type": "console_open" }));
+        return;
+    }
+    let b = WebviewWindowBuilder::new(app, CONSOLE_LABEL, WebviewUrl::App("console/index.html".into()))
+        .title("Roamies")
+        .inner_size(900.0, 640.0)
+        .min_inner_size(640.0, 440.0)
+        .center()
+        .visible(false);
+    match b.build() {
+        Ok(w) => {
+            let app2 = app.clone();
+            w.on_window_event(move |e| {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = e {
+                    if sidecar::QUITTING.load(Ordering::SeqCst) {
+                        return; // the app is quitting: let it close
+                    }
+                    api.prevent_close();
+                    if let Some(w) = app2.get_webview_window(CONSOLE_LABEL) {
+                        let _ = w.hide();
+                    }
+                    to_sidecar(&app2, &json!({ "type": "console_closed" }));
+                }
+            });
+            let _ = w.show();
+            let _ = w.set_focus();
+            activate_window(app, CONSOLE_LABEL);
+            to_sidecar(app, &json!({ "type": "console_open" }));
+        }
+        Err(e) => eprintln!("console failed to open: {e}"),
+    }
 }
 
 // ---------- setup guide window ----------
@@ -1988,6 +2041,12 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
             }
         }
         Some("panel_show") => show_panel(app, None, false),
+        Some("console") => {
+            if let Some(m) = msg.get("msg") {
+                to_console(app, m);
+            }
+        }
+        Some("console_show") => show_console(app),
         Some("diagnostics") => {
             let app = app.clone();
             thread::spawn(move || to_sidecar(&app, &diagnostics(&app)));
@@ -2092,27 +2151,28 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
     }
 }
 
-/// What a second launch asks the running app to do: `roamies --summon | --list | --talk | --ask | --panel`. They're
+/// What a second launch asks the running app to do: `roamies --summon | --list | --talk | --ask | --panel | --console`. They're
 /// for binding to keys in the desktop's keyboard settings, the one kind of global shortcut Wayland lets every app
 /// have. None: a plain launch.
 fn cli_action(args: &[String]) -> Option<&'static str> {
-    const ACTIONS: [&str; 5] = ["summon", "list", "talk", "ask", "panel"];
+    const ACTIONS: [&str; 6] = ["summon", "list", "talk", "ask", "panel", "console"];
     args.iter().skip(1).find_map(|a| ACTIONS.into_iter().find(|f| a.strip_prefix("--") == Some(*f)))
 }
 
 /// A second launch quit and handed its arguments over (the single-instance plugin). A plain one summons the
-/// Roamie and, on Windows and Linux, opens the panel: Windows 11 hides a new tray icon behind the ^ arrow and many
+/// Roamie and, on Windows and Linux, opens the console: Windows 11 hides a new tray icon behind the ^ arrow and many
 /// Linux desktops show none, so opening Roamies again from the Start menu or the app list is the way in.
 fn second_launch(app: &AppHandle, args: &[String]) {
     match cli_action(args) {
         Some("summon") => to_overlays(app, &json!({ "kind": "summon" })),
         Some("panel") => show_panel(app, None, false),
+        Some("console") => show_console(app),
         // The sidecar's to do: it knows whether voice is on and ready, and owns the ask bubble and the list.
         Some(action) => to_sidecar(app, &json!({ "type": "cli", "action": action })),
-        None if cfg!(target_os = "linux") => show_panel(app, None, false),
+        None if cfg!(target_os = "linux") => show_console(app),
         None if cfg!(windows) => {
             to_overlays(app, &json!({ "kind": "summon" }));
-            show_panel(app, None, false);
+            show_console(app);
         }
         None => to_overlays(app, &json!({ "kind": "summon" })),
     }
@@ -2151,14 +2211,15 @@ fn main() {
             let starting = MenuItem::with_id(app, "status", "Starting Roamies…", false, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit Roamies", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&starting, &quit])?;
-            // Left click opens the panel; right click shows the short menu.
+            // Left click opens the console (the main window); right click shows the short menu,
+            // whose Open Panel… is where settings live now.
             let mut tray = TrayIconBuilder::with_id("roamies")
                 .tooltip("Roamies")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_tray_icon_event(|tray, e| {
-                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, rect, .. } = e {
-                        show_panel(tray.app_handle(), Some(rect), true);
+                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+                        show_console(tray.app_handle());
                     }
                 });
             #[cfg(target_os = "macos")]
@@ -2192,7 +2253,14 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("failed to run Roamies")
-        .run(|_, e| {
+        .run(|app, e| {
+            let _ = app; // only macOS uses it (Reopen, just below)
+            // macOS: the Dock icon was clicked (it's only there while the app runs as a regular app,
+            // e.g. during the setup guide): the console is the main window, so it opens.
+            #[cfg(target_os = "macos")]
+            if matches!(e, tauri::RunEvent::Reopen { .. }) {
+                show_console(app);
+            }
             if matches!(e, tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit) {
                 sidecar::QUITTING.store(true, Ordering::SeqCst);
                 #[cfg(target_os = "linux")]
@@ -2209,7 +2277,7 @@ mod tests {
     fn a_second_launch_says_what_it_wants_with_one_flag() {
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(cli_action(&args(&["roamies"])), None, "a plain launch");
-        for f in ["summon", "list", "talk", "ask", "panel"] {
+        for f in ["summon", "list", "talk", "ask", "panel", "console"] {
             assert_eq!(cli_action(&args(&["/usr/bin/roamies", &format!("--{f}")])), Some(f));
         }
         assert_eq!(cli_action(&args(&["roamies", "--verbose", "--talk"])), Some("talk"), "other arguments are skipped");
