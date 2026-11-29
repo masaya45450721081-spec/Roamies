@@ -31,7 +31,7 @@ import {
 import { feedbackOf, foldInput, rateTarget, foldPrompt, lessonInput, lessonPrompt, memoryInput, memoryPrompt, oneShot, parseBrain, parseLesson, parseSkill, shouldLearn, skillInput, skillPrompt, soundsWrong, transcript } from './brain.mjs';
 import { briefNote } from './brief.mjs';
 import { createHubWatch, hubWaitText } from './hubwatch.mjs';
-import { createCardWatch, windowLines } from './cardwatch.mjs';
+import { createCardWatch, windowParts } from './cardwatch.mjs';
 import { CHECK_MS, DEFAULT_DISTRACTIONS, check as focusCheck, parseDistractions, startBlock } from './focus.mjs';
 import { saveCardImage } from './cardimage.mjs';
 import { cleanWakeName, wakeName, wakeNameSent } from './wakename.mjs';
@@ -1540,8 +1540,15 @@ const hub = createHubWatch({
 const card = createCardWatch({
   log: (kind, data) => logLine(kind, data),
   read: async () => {
-    try { return windowLines(await hands('ui', 'app:Muse')); }
-    catch (e) { if (/No matching window/i.test(String(e?.message ?? e))) return null; throw e; }
+    try {
+      // Read only while a Muse window is on this desktop: the ui read drags a hidden or
+      // other-desktop Muse window to the front, which a 15 s poll must never do. No Muse window in
+      // the (read-only) window list means "can't see it" (undefined): the watcher keeps its state and
+      // stays quiet instead of stealing focus or clearing a card it merely can't see.
+      const all = await hands('windows').catch(() => null);
+      if (Array.isArray(all?.windows) && !all.windows.some((w) => /claude/i.test(String(w?.app ?? '')))) return undefined;
+      return windowParts(await hands('ui', 'app:Muse'));
+    } catch (e) { if (/No matching window/i.test(String(e?.message ?? e))) return null; throw e; }
   },
 });
 if (HANDS_OK) card.start();
