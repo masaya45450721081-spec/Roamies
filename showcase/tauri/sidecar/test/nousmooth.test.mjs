@@ -16,7 +16,9 @@ const st0 = () => ({ t: 1, dt: 0.016, mode: null, act: null, actA: 0, open: 1, l
 // Only Nou has the smooth path.
 assert.equal(R.jarvis.smoothGeom(st0(), 12), null, 'JARVIS stays on the LED globe');
 const g = R.nou.smoothGeom(st0(), 12);
-assert.ok(g && g.rings.length === 2, 'Nou has smooth geometry, with her two rings');
+assert.ok(g && g.rings.length >= 5, 'Nou has smooth geometry, with her ring set');
+assert.ok(new Set(g.rings.map((r) => r.kind)).size >= 3, 'the rings mix kinds: ticks, segments, dots, hairlines');
+assert.ok(g.cross > 12 && g.cross < 12 * 1.6, 'cardinal crosshair marks ride a middle ring');
 
 // Spin parity: the smooth path turns the globe exactly as the LED path does, frame for frame, so
 // switching paths never changes her motion. (Both advance st.spin from the same state.)
@@ -49,6 +51,8 @@ assert.equal(g.think, null, 'no scan arc at rest');
 assert.ok(R.nou.smoothGeom({ ...st0(), mode: 'think' }, 12).think, 'a scan arc while thinking');
 
 // smoothDraw paints with gradients and dashed arcs, and refuses a look without the smooth path.
+// Her LED palette, passed as callers pass it — the smooth path paints from its own botanical stops
+// (BOT in jarvis.js), so these colours fill the signature, not the smooth drawing.
 const PAL = [[4, 16, 18], [14, 92, 96], [40, 196, 184], [150, 246, 210], [247, 235, 199]];
 const fakeCtx = () => {
   const calls = [];
@@ -73,7 +77,11 @@ const fakeCtx = () => {
   const dash = calls.find((c) => c[0] === 'setLineDash');
   assert.ok(dash && dash[1].length === 2 && dash[1][0] > dash[1][1] && dash[1][1] > 0, 'the rings are dashed, a gap in every nine steps');
   const stops = calls.filter((c) => c[0] === 'stop').map((c) => c[2]);
-  assert.ok(stops.some((c) => c.includes('247,235,199')), 'the heart is Nou’s ivory');
+  assert.ok(stops.some((c) => c.includes('250,240,205')), 'the heart is Nou’s warm botanical ivory');
+  assert.ok(stops.some((c) => { const m = c.match(/\d+/g).map(Number); return m[0] > 200 && m[1] > 200 && m[2] > 200 && m[0] >= m[2] && m[0] - m[2] >= 8 && m[0] - m[2] <= 48; }), 'botanical, as Yasuhara asked: the globe’s centre stop is nearly white and warm-tinted — red over blue by a small bias (薄い黄色), never the cool mint');
+  assert.ok(!stops.some((c) => c.includes('150,246,210')), 'the saturated mint of her LED ramp never reaches the smooth path');
+  const strokeAlphas = calls.filter((c) => c[0] === 'set' && c[1] === 'strokeStyle').map((c) => Number(c[2].match(/,([\d.]+)\)$/)[1]));
+  assert.ok(strokeAlphas.length > 3 && strokeAlphas.every((a) => a <= 0.65), 'paler still: every ring, tick and crosshair stroke is faint');
 }
 
 // Routing: only Nou, only while fully shown, only in the body form — everything else is the LED globe.
