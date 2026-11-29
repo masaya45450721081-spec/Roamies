@@ -32,6 +32,7 @@ import { feedbackOf, foldInput, rateTarget, foldPrompt, lessonInput, lessonPromp
 import { briefNote } from './brief.mjs';
 import { createHubWatch, hubWaitText } from './hubwatch.mjs';
 import { createCardWatch, windowParts } from './cardwatch.mjs';
+import { PHONE_PORT, createPhoneLink } from './phoneapi.mjs';
 import { CHECK_MS, DEFAULT_DISTRACTIONS, check as focusCheck, parseDistractions, startBlock } from './focus.mjs';
 import { saveCardImage } from './cardimage.mjs';
 import { cleanWakeName, wakeName, wakeNameSent } from './wakename.mjs';
@@ -83,6 +84,7 @@ let onboarding = false;
 // The console window (the main window, below with the panel's section) is up: the chat's messages are
 // mirrored to it while it is. Declared here because ui() runs before that section is reached.
 let consoleOpen = false;
+let phoneApi = null; // the phone link (phoneapi.mjs), created further down; ui() feeds it the conversation
 let focusBlock = null, focusTimer = null; // focus mode (below)
 let firedReminders = []; // [{ id, at }]: what went off lately, so "snooze" alone knows which (snooze.mjs)
 let syncInfo = { at: null, error: null }, syncing = null, syncSoonTimer = null, syncKey = null, syncAllowOnce = false; // memory sync (below)
@@ -101,6 +103,8 @@ const ui = (msg) => {
   // The console window shows the same conversation: agent events, things said outside a turn, and
   // questions (its answers come back as {type:'answer'}, like the overlay's).
   if (consoleOpen && ['agent', 'say', 'ask', 'cancel_ask'].includes(msg.kind)) send({ type: 'console', msg: { kind: 'ui', msg } });
+  // The phone follows the same conversation (its /chat buffer), whether or not the link is being polled.
+  if (phoneApi && ['agent', 'say', 'ask'].includes(msg.kind)) phoneApi.observe(msg);
   send({ type: 'ui', msg });
 };
 const ob = (msg) => send({ type: 'onboard', msg });
@@ -162,6 +166,7 @@ const DEFAULTS = {
   qwenCap: 0, // Qwen's monthly cap, in characters (0: no cap); at the cap the Mac's voice speaks instead, until the month turns
   macVoices: {}, // look → its Mac voices, one per language ({ ja, en }); else Kyoko for Japanese and Serena for English
   avatarPin: null, // where the user pinned the Roamie: {corner, x, y, margin}, or null to follow the cursor
+  phoneLink: false, // the iPhone front desk (phoneapi.mjs): a token-guarded HTTP API on this computer, off unless switched on in the panel
 };
 const LINUX = process.platform === 'linux';
 // Linux: "x11" or "wayland" (the app says which). Wayland keeps apps from seeing the pointer over other apps and
@@ -1558,6 +1563,26 @@ const card = createCardWatch({
   },
 });
 if (HANDS_OK) card.start();
+// The phone link (phoneapi.mjs): the iPhone front desk. It serves the console's own state and chat and
+// takes words through enqueue, and it runs only while the setting is on (the panel's General page) —
+// starting makes the pairing token on first use. syncPhoneLink is called at startup and on every flip.
+phoneApi = createPhoneLink({
+  log: (kind, data) => logLine(kind, data),
+  getState: () => consoleState(),
+  say: (text) => enqueue(text),
+});
+let phoneSyncing = null;
+function syncPhoneLink() {
+  if (phoneSyncing) return phoneSyncing;
+  phoneSyncing = (async () => {
+    try {
+      if (config.phoneLink && !phoneApi.running) await phoneApi.start();
+      else if (!config.phoneLink && phoneApi.running) await phoneApi.stop();
+    } catch (e) { console.error('phone link', e.message); }
+    phoneSyncing = null;
+  })();
+  return phoneSyncing;
+}
 const desk = newsDesk({
   gates: () => ({ busy, queued, barOpen: !!barAsk, voice: voiceBusy, saidPending, autoListen: !!autoTurn, asking: pending.size > 0, onboarding, intro: !!intro, loggingIn: !!loggingIn }),
   news: () => [...agents.news(), ...hub.news(), ...card.news()],
@@ -2514,6 +2539,7 @@ function panelState() {
       download: NEEDS_MODEL && config.voice && !voiceReady() ? { status: voiceModel.status, pct: voiceModel.total ? Math.floor((voiceModel.done / voiceModel.total) * 100) : 0, size: sizeLabel() } : null,
     } : null,
     sound: !!config.sound, volume: volumeNow(), actions: !!config.allowActions, skipAllow: !!config.skipAllow, lite: !!config.lite, hybrid: { on: !!config.hybrid, jobs: JOB_KINDS.map((j) => ({ ...j, value: parseSpec(config.heavy?.[j.kind])?.spec ?? '' })), active: routed?.spec ?? '' }, subagents: { on: !!config.subagents, delegate: DELEGATE_MODES.includes(config.delegate) ? config.delegate : 'ask', crew: SUBAGENTS.map((s) => { const c = activeCrew(config.crew, crewSpec, hybridActive() ? config.heavy : null).find((x) => x.id === s.id); return { id: s.id, label: s.label, hint: s.hint, value: parseSpec(config.crew?.[s.id])?.spec ?? '', via: c?.via ?? '', uses: c?.spec.spec ?? '' }; }) }, efforts: Object.fromEntries(SLOTS.map((k) => [k, config.efforts?.[k] ?? ''])), fallbacks: { on: !!config.backups, slots: [0, 1].map((i) => parseSpec(config.fallbacks?.[i])?.spec ?? ''), limited: limits.list().filter((l) => !l.key.includes(':') && (isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? l.key, until: l.until })), unavailable: limits.list().filter((l) => !(isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? modelName(l.key.split(':').slice(1).join(':')) ?? l.key, why: becauseOf(l.kind), until: l.until })), using: routed && /^backup/.test(routed.slot ?? '') ? routed.spec : '' }, notch: notchMode(), notchReal: notchScreen, brief: { on: !!config.morningBrief, todoist: !!config.briefTodoist, canTodoist: HANDS_OK }, focus: HANDS_OK ? { until: focusBlock?.until ?? null, task: focusBlock?.task ?? '', list: distractionList(), custom: !!config.distractions } : null, sync: { dir: config.syncDir || '', at: syncInfo.at, error: syncInfo.error, paused: !!syncInfo.paused }, gameMode: HANDS_OK ? config.gameSidebar !== false : null,
+    phone: { on: !!config.phoneLink, port: PHONE_PORT, token: config.phoneLink ? phoneApi?.token() ?? null : null },
     login: login.supported ? { on: login.on } : null,
     update: { available: update.available, installing: update.installing, checking: update.checking, result: update.result, page: update.page, done: update.done },
     intro: !!intro,
@@ -2735,6 +2761,10 @@ async function onMenu(id, via) {
   else if (id === 'hybrid') { config.hybrid = !config.hybrid; routeBack(); saveConfig(); menu(); }
   else if (/^delegate_(ask|auto)$/.test(id)) { config.delegate = id.slice(9); saveConfig(); menu(); }
   else if (id === 'subagents') { config.subagents = !config.subagents; saveConfig(); menu(); }
+  // The phone link's switch and its pairing token's fresh start (General page). Turning it on makes the
+  // token the panel then shows; a new token pairs the phone again and shuts the old one out at once.
+  else if (id === 'phonelink') { config.phoneLink = !config.phoneLink; saveConfig(); syncPhoneLink().then(() => panel()); menu(); }
+  else if (id === 'phonelinktoken') { phoneApi?.regenerate(); panelNote('New pairing code. Type it into the phone app to pair again.'); menu(); }
   // A specialist's model ('' = none: it follows hybrid models for its kind of job, or is not on the crew).
   else if (/^crew_(\w+):/.test(id)) {
     const [, who, spec] = id.match(/^crew_(\w+):(.*)$/s), h = parseSpec(spec);
@@ -3160,7 +3190,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   // fresh), closed, and the words typed into its chat — a request like any other, through enqueue.
   else if (m.type === 'console_open') { consoleOpen = true; logLine('console_open', {}); pushConsole(); }
   else if (m.type === 'console_closed') { consoleOpen = false; logLine('console_closed', {}); }
-  else if (m.type === 'console_say' && typeof m.text === 'string') { const t = m.text.trim().slice(0, 4000); if (t) enqueue(t); }
+  else if (m.type === 'console_say' && typeof m.text === 'string') { const t = m.text.trim().slice(0, 4000); if (t) { phoneApi?.noteUser(t); enqueue(t); } }
   else if (m.type === 'panel_key' && typeof m.provider === 'string' && typeof m.key === 'string') {
     const id = typeof m.kind === 'string' ? m.kind : m.provider;
     const label = PROVIDER_LABELS[m.provider] ?? m.provider;
@@ -3352,6 +3382,7 @@ if (mcp.status().some((s) => s.enabled)) setTimeout(() => mcp.ready().then(() =>
 setInterval(() => desk.tick(), 1000).unref?.();
 // The hub watcher: plain fs, so it can start now and costs nothing until a file lands.
 hub.start();
+syncPhoneLink(); // the phone link, if it was left on
 
 // Pick up where we left off.
 resumed.then(() => menu());
