@@ -3,7 +3,7 @@
 // in ~0.8-1.1 s, measured Nov 2026), a few at a time. Audio is handed on strictly in the order the sentences were
 // said: the first one plays as it streams, the ones behind it are held until it's their turn. Raw 16-bit mono
 // PCM at 24 kHz comes back as base64 in server-sent events. Same shape as FishVoice, so the speaker can use either.
-import { CUE, VOICE_CUES } from './speech.mjs';
+import { CUE, VOICE_CUES, stripParenDirections } from './speech.mjs';
 
 export const GEMINI_API = 'https://generativelanguage.googleapis.com/v1beta';
 // Priciest first, like Fish's: a reply that fails on Flash before any audio is tried again on Flash Lite.
@@ -46,7 +46,7 @@ export const GEMINI_TAGS = {
   panting: 'pant', gasping: 'gasp', yawning: 'yawn', 'clear throat': 'throat-clearing', break: 'short pause', 'long-break': 'long pause',
 };
 export function plain(text) {
-  let s = String(text ?? ''), style = null;
+  let s = stripParenDirections(String(text ?? '')), style = null; // （優しく）-style directions would be read word for word: out
   const cue = (c) => {
     const tag = GEMINI_TAGS[c.toLowerCase()];
     if (tag) return `<${tag}> `;

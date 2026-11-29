@@ -8,7 +8,7 @@
 // Billing is per input character on Plus (output is free), so every request's text is counted through a
 // sink the sidekick sets (setQwenUsageSink): replies, probes and the made-up filler lines all count, which
 // is what the monthly cap in the speaker is measured against.
-import { CUE, VOICE_CUES } from './speech.mjs';
+import { CUE, VOICE_CUES, stripParenDirections } from './speech.mjs';
 import { speechLang } from './lang.mjs';
 
 export const QWEN_API = 'https://dashscope-intl.aliyuncs.com/api/v1';
@@ -59,7 +59,7 @@ export const setQwenUsageSink = (fn) => { usageSink = typeof fn === 'function' ?
 const LEAD = /^\s*\[([a-z]+(?:[ ,-]+[a-z]+){0,3})\]\s*/; // a free description at the start ("[quietly proud]")
 const NOT_STYLE = new Set([...VOICE_CUES.sounds, ...VOICE_CUES.effects, 'emphasis']);
 export function plain(text) {
-  let s = String(text ?? ''), style = null;
+  let s = stripParenDirections(String(text ?? '')), style = null; // （優しく）-style directions would be read word for word: out
   const cue = (c) => { if (!style && !NOT_STYLE.has(c.toLowerCase())) style = c; return ''; };
   const lead = s.match(LEAD);
   if (lead) { cue(lead[1]); s = s.slice(lead[0].length); }

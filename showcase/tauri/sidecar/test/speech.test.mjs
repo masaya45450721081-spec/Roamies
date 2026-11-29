@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { SpeechText, speakable, CueFilter, VOICE_CUES, CUE_INTENSITY, endsWithQuestion, LISTEN_SECS, listenWait, listensAfter } from '../speech.mjs';
+import { SpeechText, speakable, CueFilter, VOICE_CUES, CUE_INTENSITY, endsWithQuestion, LISTEN_SECS, listenWait, listensAfter, stripDirections, stripParenDirections, isDirection } from '../speech.mjs';
 
 const said = (chunks, flushAt = []) => {
   const out = [];
@@ -106,6 +106,42 @@ assert.equal(speakable('[Landlord Name] is fine.'), 'Landlord Name is fine.');
   assert.equal(run(['Read more. [docs](https://x.y)']), 'Read more. [docs](https://x.y)', 'links stay');
   assert.equal(run(['Read more. [docs]', '(https://x.y) ok']), 'Read more. [docs](https://x.y) ok', 'links split across chunks stay');
   assert.equal(run(['Hi [landlord name], rent is late.\n> Thanks,\n> [your name]']), 'Hi [landlord name], rent is late.\n> Thanks,\n> [your name]');
+}
+// Bracketed delivery directions — （優しく）, [優しく], (gently) — are never said and never shown, in
+// either language; a bracket with real content in it is text and stays.
+{
+  for (const [raw, want] of [
+    ['（優しく）おはよう。今日も頑張ろうね。', 'おはよう。今日も頑張ろうね。'],
+    ['おはよう。（明るく）今日も頑張ろうね。', 'おはよう。今日も頑張ろうね。'],
+    ['（優しく微笑んで）大丈夫だよ。', '大丈夫だよ。'],
+    ['（小声で）これは内緒ね。', 'これは内緒ね。'],
+    ['[優しく] おはよう。', 'おはよう。'],
+    ['[静かに] 寝る時間だよ。', '寝る時間だよ。'],
+    ['(gently) Good morning.', 'Good morning.'],
+    ['(whispering) It is a secret.', 'It is a secret.'],
+    ['[gently] Good morning.', 'Good morning.'],
+    ['（明日の15時）に出発だよ。', '（明日の15時）に出発だよ。', 'a parenthetical with content stays'],
+    ['（例えば）こういうこと。', '（例えば）こういうこと。'],
+    ['Meet at 3pm (see the map) today.', 'Meet at 3pm (see the map) today.'],
+    ['Hi [landlord name], thanks', 'Hi [landlord name], thanks'],
+  ]) assert.equal(stripDirections(raw), want, raw);
+  assert.equal(speakable('（優しく）おはよう。'), 'おはよう。', 'not said');
+  assert.equal(speakable('（笑って）やったね！'), 'やったね！');
+  assert.equal(speakable('[warm] Hi there.'), '[warm] Hi there.', "the voice's own cues still reach the voice");
+  assert.equal(speakable('[laughing] Ha, nice.'), '[laughing] Ha, nice.', 'a sound cue is performed, not a direction');
+  // Gemini and Qwen keep their [...] style cues, but the （）directions and [Japanese] ones go.
+  assert.equal(stripParenDirections('（優しく）[warm] おはよう。'), '[warm] おはよう。');
+  assert.equal(stripParenDirections('[優しく] おはよう。'), 'おはよう。');
+  assert.ok(isDirection('（優しく）') && isDirection('(gently)') && isDirection('[静かに]'));
+  assert.ok(!isDirection('（明日の15時）') && !isDirection('(see the map)') && !isDirection('[landlord name]'));
+  // On screen, streaming: directions go even split across chunks; content brackets stay.
+  const run = (chunks) => { const g = new CueFilter(); return chunks.map((c) => g.push(c)).join('') + g.flush(); };
+  assert.equal(run(['（優しく）おはよう。']), 'おはよう。');
+  assert.equal(run(['（優し', 'く）おはよう。']), 'おはよう。', 'split across chunks');
+  assert.equal(run(['おはよう。（明るく）今日も頑張ろうね。']), 'おはよう。今日も頑張ろうね。');
+  assert.equal(run(['(gently) Good morning.']), 'Good morning.');
+  assert.equal(run(['（明日の15時）に出発だよ。']), '（明日の15時）に出発だよ。');
+  assert.equal(run(['Meet (see the map) at 3pm.']), 'Meet (see the map) at 3pm.');
 }
 console.log('speech text tests: passed');
 { // Plain-words delivery cues (Drama 3 performs them) are spoken but never shown.

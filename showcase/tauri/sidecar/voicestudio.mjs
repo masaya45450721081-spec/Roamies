@@ -7,6 +7,7 @@
 // - VoiceStudio has no cancel request: stopping closes the socket, which ends the stream (and the rest of the reply).
 // - It never falls back to anything else: a failure is reported (onError, with a reason) and the reply stays text.
 // Loopback calls need no key. The address: ROAMIES_VOICESTUDIO_URL (loopback only), else 127.0.0.1:3900.
+import { stripDirections } from './speech.mjs';
 
 export const STUDIO_DEFAULT_URL = 'http://127.0.0.1:3900';
 export const STUDIO_RATE = 24000;
@@ -74,7 +75,8 @@ export async function studioStatus({ fetchImpl = fetch, base = studioUrl(), time
 }
 
 // Voice cues ([warm], [laughing]) are Fish Audio's; VoiceStudio's engines would read them out.
-export const plain = (text) => String(text ?? '').replace(/\[[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim();
+// Bracketed delivery directions in （）or () — （優しく）, (gently) — go too (speech.mjs stripDirections).
+export const plain = (text) => stripDirections(String(text ?? '')).replace(/\[[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim();
 
 const fail = (reason, detail, heard) => {
   const msg = STUDIO_MESSAGES[reason] ?? STUDIO_MESSAGES.error;

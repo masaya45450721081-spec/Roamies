@@ -15,6 +15,10 @@ assert.match(liveLine({ on: true }), /Live conversation: on/);
 assert.match(liveLine({ on: true }), /not a report/);
 assert.doesNotMatch(liveLine({ on: true }), /goodbye: say/);
 assert.match(liveLine({ on: true, ending: true }), /short, warm goodbye/);
+assert.match(liveLine({ on: true }), /shown on screen as captions/, 'captions are on unless the state says not');
+assert.match(liveLine({ on: true, captions: true }), /read along/);
+assert.match(liveLine({ on: true, captions: false }), /aren't shown on screen, only heard/);
+assert.doesNotMatch(liveLine({ on: true, captions: false }), /captions while you speak/);
 assert.ok(LIVE_WAIT >= 3 && LIVE_WAIT <= 15, 'within what the voice helper allows');
 // The wiring: what starts it, keeps it listening, and ends it, across the sidecar, the voice bridge and the overlay.
 {
@@ -36,6 +40,12 @@ assert.ok(LIVE_WAIT >= 3 && LIVE_WAIT <= 15, 'within what the voice helper allow
   assert.match(rust, /"type": "voice_state", "state": msg\.get\("state"\), "mode": msg\.get\("mode"\)/, 'the bridge passes the listen mode on');
   assert.match(host, /m\.kind === 'live'/, 'the overlay hears about it');
   assert.match(host, /ghost: !!Roamie\.liveSpoken/, 'spoken replies are ghosted');
+  assert.match(side, /liveCaptions: config\.liveCaptions !== false/, 'the panel state carries captions, on by default');
+  assert.match(side, /captions: live\.captions/, 'the overlay is told whether captions are on');
+  assert.match(side, /id === 'livecaptions'/, 'the panel can switch captions');
+  assert.match(host, /Roamie\.liveSpoken = !!m\.on && !!m\.spoken && !Roamie\.liveCaptions/, 'captions on: the bubble stays');
+  assert.match(host, /Roamie\.live && !Roamie\.liveCaptions \? listen : listen\.set\(m\.text\)/, 'captions on: their words are written out too');
+  assert.match(panel, /toggle\('Show the words'/, 'the panel offers the words while talking');
   assert.match(agent, /const drawBubble = \(ctx, bb\) => \{\s*if \(bb\.ghost\) return;/, 'a ghost bubble is not drawn');
   assert.match(agent, /b\.ghost = b\.kind === 'speech' && !!opts\.ghost/, 'only speech, never a prompt or an error');
 }
