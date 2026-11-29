@@ -5,12 +5,18 @@
 // A file's words are read only through checkRead (safety.mjs), like every other read in the app, and a file
 // safety blocks (a key dropped in the hub, a link pointing at one) is never passed on. Syncing the hub with
 // git is not the watcher's job: the hub skill and the Mac's sync script do that, through the usual checks.
+// The watcher also tracks outstanding requests (a req-<id>.md in inbox/ with no res-<id>.md in outbox/ yet)
+// and reports the waiting state through onWaiting, so the character can visibly wait for Muse's answer.
+// The state is worked out from the folders on every scan — nothing is remembered — so a restart recovers it
+// as it stands, and a request's age is its file's mtime, which a restart can't reset.
 import fs from 'node:fs';
 import path from 'node:path';
 import { BLOCK, checkRead } from './safety.mjs';
 import { DIR, readJson, writeJson } from './store.mjs';
 
 export const HUB_DIRS = ['outbox', 'digest'];
+// A request unanswered this long stops being an active wait and softens to a quiet note (see hubWaiting).
+export const WAIT_STALE_MS = 10 * 60_000;
 const STATE = path.join(DIR, 'hubwatch.json');
 const REPORT_MAX = 1200; // an agent's report cap (agents.mjs); the chat reads the whole file with read_file
 const READ_MAX = 8192; // of a file, for its news item: enough for the outcome and the report cap above
@@ -24,6 +30,31 @@ export function hubItem({ rel, name, text, place, old }) {
   return { id: `hub:${rel}`, title: name, type: 'hub', kind: 'done', old: !!old, outcome, report: report || null, needs_you: null, files: [name], place, question: null, reason: null, asked: null };
 }
 
+/** The id inside a request file's name ("req-<id>.md" → "<id>"), or null for any other name. Pure. */
+export const hubReqId = (name) => (typeof name === 'string' && name.startsWith('req-') && name.endsWith('.md') ? name.slice(4, -3) || null : null);
+/** The id inside an answer file's name ("res-<id>.md" → "<id>"), or null. A status-<id>.md is progress, not
+ *  an answer, so it never matches here. Pure. */
+export const hubResId = (name) => (typeof name === 'string' && name.startsWith('res-') && name.endsWith('.md') ? name.slice(4, -3) || null : null);
+
+/** The waiting state, from the hub's request files ([{ id, at }], at = each file's mtime) and the ids that
+ *  have answers. A request with no answer is outstanding, and the wait lasts until every one is answered.
+ *  While any outstanding request is younger than WAIT_STALE_MS the state is active; when all of them are
+ *  older it softens. The same rule runs on the first scan after a launch, so an old unanswered request
+ *  found then is only ever the soft note, never a stuck alarm — and since ages come from mtimes, a restart
+ *  recovers exactly the state the folders say. Pure. */
+export function hubWaiting(reqs, answered, now = Date.now()) {
+  const out = (reqs ?? []).filter((r) => r && r.id && !answered?.has(r.id));
+  if (!out.length) return { on: false, soft: false, count: 0, since: null, ids: [] };
+  const active = out.some((r) => now - r.at < WAIT_STALE_MS);
+  return { on: true, soft: !active, count: out.length, since: Math.min(...out.map((r) => r.at)), ids: out.map((r) => r.id).sort() };
+}
+
+/** The waiting state's line, in the hub's two languages. Pure. */
+export function hubWaitText({ soft, count }, lang) {
+  if (lang === 'ja') return soft ? 'Muse の返事はまだ来ていません' : count > 1 ? `Muse の返事を待っています（${count}件）` : 'Muse の返事を待っています';
+  return soft ? 'Still no reply from Claude' : count > 1 ? `Waiting for Muse's replies (${count})` : "Waiting for Muse's reply";
+}
+
 const readHead = (abs, cap = READ_MAX) => {
   const fd = fs.openSync(abs, 'r');
   try { const buf = Buffer.alloc(cap); return buf.toString('utf8', 0, fs.readSync(fd, buf, 0, cap, 0)); } finally { fs.closeSync(fd); }
@@ -31,12 +62,16 @@ const readHead = (abs, cap = READ_MAX) => {
 
 /** Watches one hub folder. news() and markTold() speak the desk's language (agents.mjs's newsDesk), so the
  *  chat's desk can mix hub items with agent items: hub ids start "hub:", the rest are not its business.
- *  `home` is whose home checkRead judges by; `stateFile` is where what's been told is remembered. */
-export function createHubWatch({ home, dir = process.env.ROAMIES_HUB_DIR || path.join(home, 'RoamiesHub'), launchAt = Date.now(), stateFile = STATE, log = () => {} } = {}) {
+ *  `home` is whose home checkRead judges by; `stateFile` is where what's been told is remembered.
+ *  onWaiting(state) is called whenever the waiting display state changes (on/off, softened, or the count),
+ *  and waiting() says where it stands now. */
+export function createHubWatch({ home, dir = process.env.ROAMIES_HUB_DIR || path.join(home, 'RoamiesHub'), launchAt = Date.now(), stateFile = STATE, log = () => {}, onWaiting = () => {}, nowFn = () => Date.now() } = {}) {
   // rel ("outbox/name.md") → { sig, told, old, item }. item is built once per version of a file, so the
   // desk's every-second news() stays a map walk.
   const files = new Map();
   let watchers = [], timer = null, deb = null, started = false, loaded = false;
+  // The waiting state as last reported (hubWaiting's shape); recomputed from the folders on every scan.
+  let waitState = { on: false, soft: false, count: 0, since: null, ids: [] };
 
   const load = () => {
     loaded = true;
@@ -75,7 +110,31 @@ export function createHubWatch({ home, dir = process.env.ROAMIES_HUB_DIR || path
     }
     for (const rel of [...files.keys()]) if (!seen.has(rel)) { files.delete(rel); changed = true; }
     if (changed) save();
+    scanWaiting();
     return changed;
+  };
+
+  /** Works out the waiting state from inbox/ and outbox/ (names and mtimes only — no file is read) and
+   *  reports it when the display state changed: a request landing, its answer landing, or the wait
+   *  softening as the oldest requests cross WAIT_STALE_MS (the 60 s rescan catches that crossing). */
+  const scanWaiting = () => {
+    const answered = new Set();
+    let names = [];
+    try { names = fs.readdirSync(path.join(dir, 'outbox')); } catch { names = []; }
+    for (const n of names) { const id = hubResId(n); if (id) answered.add(id); }
+    const reqs = [];
+    try { names = fs.readdirSync(path.join(dir, 'inbox')); } catch { names = []; }
+    for (const n of names) {
+      const id = hubReqId(n);
+      if (!id || answered.has(id)) continue;
+      let st;
+      try { st = fs.statSync(path.join(dir, 'inbox', n)); } catch { continue; }
+      if (st.isFile()) reqs.push({ id, at: st.mtimeMs });
+    }
+    const next = hubWaiting(reqs, answered, nowFn());
+    const changed = next.on !== waitState.on || next.soft !== waitState.soft || next.count !== waitState.count;
+    waitState = next;
+    if (changed) { try { onWaiting({ ...next }); } catch { /* a display callback must never break the watch */ } }
   };
 
   const news = () => {
@@ -111,7 +170,8 @@ export function createHubWatch({ home, dir = process.env.ROAMIES_HUB_DIR || path
     for (const w of watchers) try { w.close(); } catch {}
     watchers = [];
     // The hub root as well as each watched folder, so a folder made later (the first git pull) gets a watcher.
-    for (const p of [dir, ...HUB_DIRS.map((s) => path.join(dir, s))]) {
+    // inbox/ is watched too — not for news, but so a request landing starts the waiting state at once.
+    for (const p of [dir, ...HUB_DIRS.map((s) => path.join(dir, s)), path.join(dir, 'inbox')]) {
       try { const w = fs.watch(p, onFs); w.on('error', () => {}); w.unref?.(); watchers.push(w); } catch {}
     }
   }
@@ -136,5 +196,5 @@ export function createHubWatch({ home, dir = process.env.ROAMIES_HUB_DIR || path
     watchers = [];
   };
 
-  return { dir, scan, news, markTold, start, stop };
+  return { dir, scan, news, markTold, start, stop, waiting: () => ({ ...waitState }) };
 }

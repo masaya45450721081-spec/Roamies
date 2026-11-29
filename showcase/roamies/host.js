@@ -175,6 +175,9 @@
 
   // ---------- agent events -> body language ----------
   let speech = null, thought = null, nextMood = null, listen = null, heard = null, responding = false;
+  // A hub request is with Muse, unanswered (hub_wait from the sidecar): the waiting line to keep up, and
+  // the timer that re-asserts it once the stage is free (a turn or a reply may have taken it meanwhile).
+  let hubWait = null, hubWaitTimer = null;
   // waveTurn: a spoken question whose "thinking" shows as dots beside the cursor (macOS), so the Sidekick
   // shows no thought cloud of its own. research: this turn's answer broke down into points, so it goes on the card.
   let hearing = false; // a voice take is open (the mic is on), so Esc can cancel it
@@ -266,6 +269,22 @@
     job.result = isError;
     job.h?.done(!isError);
   };
+
+  // The hub waiting line: while a hub request is unanswered, keep the character's waiting thought up
+  // (agent.js's waitLine). It never fights a turn for the stage — waitLine refuses while anything else is
+  // showing — so this re-asserts on a slow timer and after turns end, until the sidecar says it's over.
+  // Notch mode is the capsule's stage, not the Sidekick's, so the line stays off there.
+  function showHubWait() {
+    if (!hubWait) return;
+    if (!notchOn()) getAgent()?.waitLine?.(hubWait.text);
+    clearTimeout(hubWaitTimer);
+    hubWaitTimer = setTimeout(showHubWait, 2500);
+  }
+  function endHubWait() {
+    hubWait = null;
+    clearTimeout(hubWaitTimer); hubWaitTimer = null;
+    getAgent()?.clearWaitLine?.();
+  }
 
   // While a drawing plays, the rest of the answer (its last line, the end of the turn) waits for it, so the reply's
   // bubble doesn't ride along on the drawing cursor. Drawings themselves, and a new request or an error, never wait.
@@ -424,6 +443,7 @@
         if (notchOn()) N().done({ speech: e.speech, ...(e.rate ? { rate: (good) => send({ type: 'feedback', good }) } : {}) });
         if (e.listen) waitThenListen(e.listen);
         reportSaid(e.speech);
+        showHubWait(); // the turn is over: the hub waiting line can come back up
         break;
       case 'error':
         dropAutoListen();
@@ -438,6 +458,7 @@
         if (capR()) N().fail(e.message);
         else if (notchOn()) N().close();
         else a.say(e.message, { mood: 'concerned' });
+        showHubWait();
         break;
     }
   }
@@ -613,6 +634,7 @@
     // liveSpoken: replies are said out loud and captions are off, so their bubbles can go (with replies as
     // text only, or captions on, they stay).
     else if (m.kind === 'live') { Roamie.live = !!m.on; Roamie.liveCaptions = !!m.on && !!m.captions; Roamie.liveSpoken = !!m.on && !!m.spoken && !Roamie.liveCaptions; Roamie.sfx?.play(m.on ? 'listen' : 'tick'); }
+    else if (m.kind === 'hub_wait') { if (m.on) { hubWait = { text: String(m.text ?? '') }; showHubWait(); } else endHubWait(); }
     else if (m.kind === 'front_window') Roamie.sidebar?.front(m);
   };
 

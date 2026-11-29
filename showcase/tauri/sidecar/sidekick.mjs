@@ -30,7 +30,7 @@ import {
 } from './store.mjs';
 import { feedbackOf, foldInput, rateTarget, foldPrompt, lessonInput, lessonPrompt, memoryInput, memoryPrompt, oneShot, parseBrain, parseLesson, parseSkill, shouldLearn, skillInput, skillPrompt, soundsWrong, transcript } from './brain.mjs';
 import { briefNote } from './brief.mjs';
-import { createHubWatch } from './hubwatch.mjs';
+import { createHubWatch, hubWaitText } from './hubwatch.mjs';
 import { CHECK_MS, DEFAULT_DISTRACTIONS, check as focusCheck, parseDistractions, startBlock } from './focus.mjs';
 import { saveCardImage } from './cardimage.mjs';
 import { cleanWakeName, wakeName, wakeNameSent } from './wakename.mjs';
@@ -1525,8 +1525,13 @@ function endLive(why) {
 // typed out and said (reply_said, or 90 s), no field open, and none of that changing for 1.5 s.
 let voiceBusy = false, saidPending = false, saidCap = null;
 // The hub (hubwatch.mjs): files Muse leaves in the hub's outbox/ and digest/ ride the same desk as agent
-// news (hub ids start "hub:", so each markTold only takes its own).
-const hub = createHubWatch({ home: HOME, log: (kind, data) => logLine(kind, data) });
+// news (hub ids start "hub:", so each markTold only takes its own). While a hub request is unanswered, the
+// watcher reports the waiting state and the overlay shows it (a thought with this line; hub_wait in host.js).
+// The line's language follows the speech language the helper settled on, Japanese when that's Japanese.
+const hub = createHubWatch({
+  home: HOME, log: (kind, data) => logLine(kind, data),
+  onWaiting: (w) => ui({ kind: 'hub_wait', on: w.on, soft: w.soft, count: w.count, text: hubWaitText(w, (langInfo?.id ?? '').startsWith('ja') ? 'ja' : 'en') }),
+});
 const desk = newsDesk({
   gates: () => ({ busy, queued, barOpen: !!barAsk, voice: voiceBusy, saidPending, autoListen: !!autoTurn, asking: pending.size > 0, onboarding, intro: !!intro, loggingIn: !!loggingIn }),
   news: () => [...agents.news(), ...hub.news()],
