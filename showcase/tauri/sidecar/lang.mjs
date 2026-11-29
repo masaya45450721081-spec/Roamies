@@ -10,3 +10,14 @@ export function speechLang(text) {
   if (/[A-Za-z]/.test(s)) return 'en';
   return null;
 }
+
+// The note that rides on one of their messages so the reply comes back in the language they just used.
+// The persona prompt is written in English, so without this the model drifts into English even when they
+// spoke Japanese. A message with no letters in it says nothing either way — no note, and the conversation
+// keeps whatever language it was already in.
+export function replyLangNote(text) {
+  const lang = speechLang(text);
+  if (lang === 'ja') return '(This message is in Japanese — reply in Japanese.)';
+  if (lang === 'en') return '(This message is in English — reply in English.)';
+  return '';
+}
