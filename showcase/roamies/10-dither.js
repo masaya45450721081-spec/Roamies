@@ -105,6 +105,11 @@
         }
       };
       const put = (x, y, lvl = 0) => setPx(x, y, palFor()[clamp(lvl, 0, L)]);
+      // Nou's smooth rendering (jarvis.js): while she is the look and fully shown, paint() works out her
+      // geometry instead of LED cells and draw() paints it with real canvas gradients and arcs over the
+      // grid. smoothNou is that frame's drawing ({ x, y, fy, scale, geom, pal }) or null; smoothBroken
+      // latches if painting it ever throws, and the LED globe takes over for good.
+      let smoothNou = null, smoothBroken = false;
       // JARVIS draws points that overlap; the brightest one in each cell wins, then they're written once.
       const jbuf = new Map();
       const jput = (x, y, l) => {
@@ -507,13 +512,31 @@
         const k = { put: jput, L, th };
         if (form === 'cursor') J.cursor(k, Math.round(bx / P), Math.round(by / P), Math.round(bx / P) - AX, Math.round(by / P) - AY, jst);
         else {
-          // A faint projector glow on the floor under the hologram.
-          const fy = (by + R * 1.3) / P, fw = (R * 0.75) / P;
-          for (let y = -1; y <= 1; y++) for (let x = -Math.ceil(fw); x <= Math.ceil(fw); x++) {
-            const u = 1 - Math.hypot(x / fw, y / 1.4);
-            if (u > 0 && u * 0.9 > th(Math.round(bx / P) + x, Math.round(fy) + y)) jput(bx / P + x, fy + y, u > 0.5 ? 2 : 1);
+          // Nou, fully shown: her geometry is worked out now (it advances the same state body() would)
+          // and draw() paints it smooth. Any other time — entering, leaving, the cursor form, JARVIS,
+          // or after a smooth failure — the LED globe below draws her, exactly as before.
+          let smooth = false;
+          if (look === 'nou' && pres.state === 'shown' && !smoothBroken && J.smoothGeom) {
+            const g = J.smoothGeom(jst, R / P);
+            if (g) {
+              smooth = true;
+              smoothNou = { x: bx, y: by, fy: by + R * 1.3, scale: P, geom: g, pal: palFor() };
+              // No cells are written for her, so widen the dirty bounds by hand: the patch has to
+              // cover her, her rings (1.54R) and her glow, or the canvas would clip her there.
+              const ext = Math.ceil((R * 1.85) / P), ccx = Math.round(bx / P), ccy = Math.round(by / P);
+              dx0 = Math.min(dx0, Math.max(0, ccx - ext)); dx1 = Math.max(dx1, Math.min(gw - 1, ccx + ext));
+              dy0 = Math.min(dy0, Math.max(0, ccy - ext)); dy1 = Math.max(dy1, Math.min(gh - 1, ccy + ext));
+            }
           }
-          J.body(k, bx / P, by / P, R / P, jst);
+          if (!smooth) {
+            // A faint projector glow on the floor under the hologram.
+            const fy = (by + R * 1.3) / P, fw = (R * 0.75) / P;
+            for (let y = -1; y <= 1; y++) for (let x = -Math.ceil(fw); x <= Math.ceil(fw); x++) {
+              const u = 1 - Math.hypot(x / fw, y / 1.4);
+              if (u > 0 && u * 0.9 > th(Math.round(bx / P) + x, Math.round(fy) + y)) jput(bx / P + x, fy + y, u > 0.5 ? 2 : 1);
+            }
+            J.body(k, bx / P, by / P, R / P, jst);
+          }
         }
         jflush();
       };
@@ -736,7 +759,7 @@
           try { return this.paint(env); } finally { shiftAll(-sn.dx, -sn.dy); ox = gx; oy = gy; }
         },
         paint(env) {
-          ready = false; rect = null;
+          ready = false; rect = null; smoothNou = null;
           // Drawn natively while it follows (m.native): nothing here until the page takes it back.
           if (!img || pres.state === 'hidden' || m.native) return null;
           d = img.data; clear = !!env.transparent;
@@ -874,7 +897,7 @@
           // A fingerprint of the picture: the lit cells, where the patch sits and the glide offset. NaN (never equal)
           // whenever something is also drawn outside the grid or the CRT effect is playing.
           let sig = NaN;
-          if (clear && pd && !performing && !crtXform() && !mo && (!plug || plug.quiet?.())) {
+          if (clear && pd && !performing && !crtXform() && !mo && !smoothNou && (!plug || plug.quiet?.())) {
             let h = 2166136261 ^ (rect[0] * 73856093) ^ (rect[1] * 19349663) ^ (rect[2] * 83492791) ^ rect[3];
             for (let y = pd[1] * K; y < pd[3] * K; y++) for (let i = y * IW + pd[0] * K, e = y * IW + pd[2] * K; i < e; i++) h = Math.imul(h ^ u32[i], 16777619);
             const glide = !!m.drive && pres.state === 'shown';
@@ -927,6 +950,13 @@
             ctx.imageSmoothingEnabled = true;
             ctx.drawImage(bloom, 0, 0, bw, bh, X, Y, DW, DH);
             ctx.restore();
+          }
+          // Nou smooth, over the grid and its bloom, under the same CRT/morph squash as the picture:
+          // she collapses and warms up with the tube like everything else. A failure here latches
+          // smoothBroken: this frame loses her, every later frame draws the LED globe instead.
+          if (smoothNou && (!crt || crt.sx > 0.01)) {
+            try { Roamie.nou.smoothDraw(ctx, smoothNou.x, smoothNou.y, smoothNou.scale, smoothNou.geom, smoothNou.pal, smoothNou.fy); }
+            catch { smoothNou = null; smoothBroken = true; }
           }
           if (mx) ctx.restore();
           if (crt) {
