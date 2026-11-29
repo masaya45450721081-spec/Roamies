@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { MacVoice, MAC_RATE, parseVoiceList, pickMacVoice, plain } from '../macvoice.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { MacVoice, MAC_RATE, extractWavPcm, parseVoiceList, pickMacVoice, plain, renderSay } from '../macvoice.mjs';
 import { speechLang } from '../lang.mjs';
 
 const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
@@ -35,6 +38,59 @@ assert.equal(pickMacVoice(['Serena'], 'ja', 'Kyoko'), null, 'no Japanese voice i
 
 // Voice cues would be read out by `say`: they're taken out.
 assert.equal(plain('[warm] Hello [laughing] there.'), 'Hello there.');
+
+// --- The WAVE `say` writes, and the PCM lifted out of it. `say` refuses a file whose format it
+// cannot infer ("Opening output file failed: fmt?" for a ".raw" name, field-verified 2026-11-29), so
+// renderSay names the format and the extension, and extractWavPcm unwraps the container.
+const wavChunk = (id, payload) => {
+  const h = Buffer.alloc(8); h.write(id, 0, 'latin1'); h.writeUInt32LE(payload.length, 4);
+  return Buffer.concat(payload.length % 2 ? [h, payload, Buffer.alloc(1)] : [h, payload]); // odd sizes are padded
+};
+const wavFile = (...chunks) => {
+  const body = Buffer.concat([Buffer.from('WAVE', 'latin1'), ...chunks]);
+  const h = Buffer.alloc(8); h.write('RIFF', 0, 'latin1'); h.writeUInt32LE(body.length, 4);
+  return Buffer.concat([h, body]);
+};
+const fmtChunk = wavChunk('fmt ', Buffer.alloc(16));
+{ // A minimal WAV: only the data chunk's bytes come back.
+  const pcm = Buffer.from([1, 0, 2, 0, 3, 0]);
+  assert.deepEqual([...extractWavPcm(wavFile(fmtChunk, wavChunk('data', pcm)))], [...pcm]);
+}
+{ // An odd-sized chunk before `data`: its padding byte is skipped, not read as a chunk header.
+  const pcm = Buffer.from([9, 0, 8, 0]);
+  const list = wavChunk('LIST', Buffer.from([7, 7, 7]));
+  assert.deepEqual([...extractWavPcm(wavFile(fmtChunk, list, wavChunk('data', pcm)))], [...pcm]);
+}
+{ // Not a WAVE file at all: it throws, so the failure is reported instead of played as noise.
+  assert.throws(() => extractWavPcm(Buffer.from('NOPE........')), /WAVE/);
+  assert.throws(() => extractWavPcm(Buffer.alloc(0)), /WAVE/);
+  assert.throws(() => extractWavPcm(wavFile(fmtChunk)), /no audio data/, 'a RIFF with no data chunk throws too');
+}
+{ // An empty data chunk is valid: silence, not an error.
+  assert.equal(extractWavPcm(wavFile(fmtChunk, wavChunk('data', Buffer.alloc(0)))).length, 0);
+}
+{ // renderSay itself, with a fake `say` that writes a WAVE file where it was told to: the promise
+  // settles with the PCM payload only, the format is named in the arguments, and the file is cleaned up.
+  const pcm = Buffer.from([5, 0, 6, 0]);
+  let seen = null;
+  const exec = (cmd, args, cb) => {
+    seen = { cmd, args };
+    fs.writeFileSync(args[args.indexOf('-o') + 1], wavFile(fmtChunk, wavChunk('data', pcm)));
+    cb(null);
+    return { kill: () => {} };
+  };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'macvoice-test-'));
+  const r = renderSay({ text: 'Hello.', voice: 'Serena', exec, dir, seq: 7 });
+  assert.deepEqual([...await r.promise], [...pcm]);
+  assert.equal(seen.cmd, 'say');
+  assert.ok(seen.args.includes('--file-format=WAVE'), 'the file format is named, never inferred');
+  assert.ok(seen.args.includes(`--data-format=LEI16@${MAC_RATE}`));
+  assert.ok(seen.args.includes('-v') && seen.args.includes('Serena'));
+  const out = seen.args[seen.args.indexOf('-o') + 1];
+  assert.ok(out.endsWith('.wav'), 'the temp file is a .wav');
+  assert.equal(fs.existsSync(out), false, 'the temp file is cleaned up');
+  fs.rmdirSync(dir);
+}
 
 // --- MacVoice with a stub renderer: each sentence is rendered in the voice for its language, in order.
 const runMac = (opts = {}) => {
